@@ -541,7 +541,7 @@ return tinf_uncompress;
 })();
 </script>
 <meta charset="UTF-8">
-<meta name="covo-version" content="v48 · 2026-11-28">
+<meta name="covo-version" content="v50 · 2026-11-28">
 <style id="covo-boot">body{visibility:hidden!important}html{background:#f4f6fb}html.covo-boot-dark{background:#0b1220}</style>
 <script>
 /* Ouverture sans « page compactée » : rien n'est affiché tant que la page n'a pas tous ses styles
@@ -9361,6 +9361,218 @@ body.dark-mode .cxui-kpi.main .v { color:#34d399; }
 </script>
 
 <script>
+/* 📷 Caisse Pro — fiche article au scan (MAJ-50)
+   Un code-barres scanné dans « Scanner un code-barres + Entrée » affiche d'abord la FICHE de l'article
+   (photo, nom, prix en grand, stock, rayon, code-barres, DLC, TVA, prix au kg, promo, déjà au panier).
+   L'article n'est PAS ajouté tout seul : bouton « Ajouter au panier » ou Entrée (champ vide). Échap ferme. */
+(function () {
+    'use strict';
+    if (window._covoScanCard) return; window._covoScanCard = true;
+    function $(id) { return document.getElementById(id); }
+    function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
+    function eur(n) { return (Math.round((+n || 0) * 100) / 100).toLocaleString('fr-FR', { minimumFractionDigits: 2, maximumFractionDigits: 2 }); }
+    var CUR = null, hideT = 0;
+    var CSS = [
+        '#cxsc{display:none;margin:10px 0 4px;border-radius:18px;overflow:hidden;background:var(--bg-card,#fff);border:1.5px solid var(--border-color,#e2e8f0);box-shadow:0 10px 30px rgba(15,23,42,.13);animation:cxscIn .22s ease-out}',
+        '#cxsc.on{display:block}@keyframes cxscIn{from{opacity:0;transform:translateY(-8px)}to{opacity:1;transform:none}}',
+        '#cxsc .sc-in{display:grid;grid-template-columns:112px minmax(0,1fr) auto;gap:16px;align-items:center;padding:14px 16px}',
+        '#cxsc .sc-img{width:112px;height:112px;border-radius:16px;background:linear-gradient(135deg,#ecfdf5,#d1fae5);display:flex;align-items:center;justify-content:center;font-size:2.6rem;font-weight:900;color:#059669;overflow:hidden;border:1px solid rgba(5,150,105,.18)}',
+        '#cxsc .sc-img img{width:100%;height:100%;object-fit:cover}',
+        '#cxsc .sc-nm{font-size:1.35rem;font-weight:900;line-height:1.2;color:var(--text-main,#0f172a);margin:0 0 4px;word-break:break-word}',
+        '#cxsc .sc-sub{font-size:.82rem;font-weight:700;color:var(--text-muted,#64748b);display:flex;flex-wrap:wrap;gap:4px 12px}',
+        '#cxsc .sc-tags{display:flex;flex-wrap:wrap;gap:6px;margin-top:9px}',
+        '#cxsc .tg{display:inline-flex;align-items:center;gap:5px;border-radius:999px;padding:4px 11px;font-size:.76rem;font-weight:800;background:rgba(100,116,139,.12);color:var(--text-main,#334155)}',
+        '#cxsc .tg.ok{background:rgba(22,163,74,.14);color:#15803d}#cxsc .tg.warn{background:rgba(245,158,11,.18);color:#b45309}#cxsc .tg.bad{background:rgba(220,38,38,.14);color:#b91c1c}#cxsc .tg.promo{background:#7c3aed;color:#fff}',
+        '#cxsc .sc-pr{text-align:right;min-width:150px}',
+        '#cxsc .sc-pr .lb{font-size:.68rem;font-weight:800;text-transform:uppercase;letter-spacing:.5px;color:var(--text-muted,#64748b)}',
+        '#cxsc .sc-pr .pv{font-size:2.5rem;font-weight:900;line-height:1.05;color:#047857;white-space:nowrap}#cxsc .sc-pr .pv small{font-size:1rem;font-weight:800}',
+        '#cxsc .sc-pr .pk{font-size:.78rem;font-weight:700;color:var(--text-muted,#64748b);margin-top:2px}',
+        '#cxsc .sc-ft{display:flex;align-items:center;gap:10px;padding:10px 16px;background:rgba(100,116,139,.07);border-top:1px solid var(--border-color,#e5e7eb)}',
+        '#cxsc .sc-hint{flex:1;font-size:.76rem;font-weight:700;color:var(--text-muted,#64748b)}#cxsc .sc-hint kbd{font:800 .72rem inherit;font-family:inherit;border:1px solid #cbd5e1;border-bottom-width:2px;border-radius:6px;padding:1px 6px;background:#fff;color:#334155}',
+        '#cxsc button{border:none;border-radius:12px;font-weight:900;font-family:inherit;cursor:pointer}',
+        '#cxsc .sc-add{background:linear-gradient(135deg,#10b981,#047857);color:#fff;padding:12px 22px;font-size:.98rem;box-shadow:0 6px 16px rgba(4,120,87,.35)}#cxsc .sc-add:disabled{background:#cbd5e1;color:#64748b;box-shadow:none;cursor:not-allowed}',
+        '#cxsc .sc-x{background:rgba(100,116,139,.15);color:var(--text-main,#334155);padding:12px 16px;font-size:.86rem}',
+        '#cxsc.bad{border-color:#fca5a5}#cxsc.bad .sc-in{grid-template-columns:70px minmax(0,1fr)}#cxsc.bad .sc-img{width:70px;height:70px;background:#fee2e2;color:#dc2626;font-size:2rem;border-color:rgba(220,38,38,.25)}',
+        '#cxsc.out{border-color:#fca5a5}#cxsc.out .sc-pr .pv{color:#b91c1c}',
+        '@media (max-width:640px){#cxsc .sc-in{grid-template-columns:84px minmax(0,1fr)}#cxsc .sc-img{width:84px;height:84px}#cxsc .sc-pr{grid-column:1/-1;text-align:left;display:flex;align-items:baseline;gap:12px;flex-wrap:wrap}#cxsc .sc-pr .pv{font-size:2.1rem}}',
+        'body.dark-mode #cxsc .sc-hint kbd{background:#1f2937;color:#e5e7eb;border-color:#475569}'
+    ].join('\n');
+    function css() { if ($('cxsc-css')) return; var s = document.createElement('style'); s.id = 'cxsc-css'; s.textContent = CSS; document.head.appendChild(s); }
+    function box() {
+        var b = $('cxsc'); if (b) return b;
+        var inp = $('cx-barcode'); if (!inp) return null;
+        css(); b = document.createElement('div'); b.id = 'cxsc'; b.setAttribute('role', 'status'); b.setAttribute('aria-live', 'polite');
+        var row = inp.parentElement; row.insertAdjacentElement('afterend', b);
+        b.addEventListener('click', function (e) {
+            var t = e.target.closest('button'); if (!t) return;
+            if (t.hasAttribute('data-sc-add')) addCur(); else if (t.hasAttribute('data-sc-x')) hide();
+        });
+        return b;
+    }
+    function hide() { clearTimeout(hideT); CUR = null; var b = $('cxsc'); if (b) { b.classList.remove('on', 'bad', 'out'); b.innerHTML = ''; } }
+    function inCart(p) { try { return cart.filter(function (l) { return String(l.id) === String(p.id); }).reduce(function (s, l) { return s + (parseFloat(l.quantity) || 0); }, 0); } catch (e) { return 0; } }
+    function dlcTag(p) {
+        if (!p.expiryDate) return '';
+        var d = new Date(p.expiryDate); if (isNaN(d)) return '';
+        var t0 = new Date(); t0.setHours(0, 0, 0, 0); var n = Math.round((d - t0) / 864e5), f = d.toLocaleDateString('fr-FR');
+        if (n < 0) return '<span class="tg bad">🚫 DLC dépassée (' + f + ')</span>';
+        if (n <= 7) return '<span class="tg warn">⏳ DLC dans ' + n + ' j (' + f + ')</span>';
+        return '<span class="tg">📅 DLC ' + f + '</span>';
+    }
+    function show(p) {
+        var b = box(); if (!b) return; clearTimeout(hideT);
+        var kg = p.unitType === 'kg', st = parseFloat(p.stock) || 0, out = st <= 0, low = !out && st <= (kg ? 0.5 : 5);
+        var price = kg ? parseFloat(p.pricePerKg) || 0 : parseFloat(p.price) || 0, has = !!(p.img && !/placehold/i.test(p.img));
+        var num = 0; try { num = products.indexOf(p) + 1; } catch (e) {}
+        var cartQ = inCart(p), tva = parseFloat(p.tvaRate), promo = parseFloat(p.promo) || 0;
+        var tags = [];
+        tags.push(out ? '<span class="tg bad">⛔ Rupture de stock</span>' : '<span class="tg ' + (low ? 'warn' : 'ok') + '">' + (low ? '⚠️ Stock bas : ' : '📦 En stock : ') + (kg ? st.toFixed(3) + ' kg' : st + ' u.') + '</span>');
+        if (promo > 0) tags.push('<span class="tg promo">🏷️ Promo −' + promo + ' %</span>');
+        var d = dlcTag(p); if (d) tags.push(d);
+        if (!isNaN(tva)) tags.push('<span class="tg">TVA ' + String(tva).replace('.', ',') + ' %</span>');
+        if (cartQ > 0) tags.push('<span class="tg ok">🛒 Déjà au panier : ' + (kg ? cartQ.toFixed(3) + ' kg' : cartQ) + '</span>');
+        b.className = 'on' + (out ? ' out' : '');
+        b.innerHTML = '<div class="sc-in"><div class="sc-img">' + (has ? '<img src="' + esc(p.img) + '" alt="" onerror="this.remove()">' : esc((p.name || '?').trim().charAt(0).toUpperCase())) + '</div>'
+            + '<div><div class="sc-nm">' + esc(p.name) + '</div><div class="sc-sub"><span>📂 ' + esc(p.category || '—') + '</span>' + (p.barcode ? '<span>▮▮ ' + esc(p.barcode) + '</span>' : '') + (num > 0 ? '<span>n° fiche ' + num + '</span>' : '') + '</div><div class="sc-tags">' + tags.join('') + '</div></div>'
+            + '<div class="sc-pr"><div class="lb">' + (kg ? 'Prix au kilo' : 'Prix') + '</div><div class="pv">' + eur(price) + '<small> €' + (kg ? ' / kg' : '') + '</small></div>' + (kg ? '<div class="pk">Poids saisi à l’ajout</div>' : '') + '</div></div>'
+            + '<div class="sc-ft"><div class="sc-hint"><kbd>Entrée</kbd> ajoute au panier · <kbd>Échap</kbd> ferme · scannez un autre article pour changer de fiche</div>'
+            + '<button type="button" class="sc-x" data-sc-x>✕ Fermer</button><button type="button" class="sc-add" data-sc-add' + (out ? ' disabled' : '') + '>' + (out ? '⛔ Rupture' : kg ? '⚖️ Ajouter (saisir le poids)' : '🛒 Ajouter au panier') + '</button></div>';
+        CUR = p;
+        hideT = setTimeout(hide, 45000);
+    }
+    function showUnknown(code) {
+        var b = box(); if (!b) return; clearTimeout(hideT); CUR = null;
+        b.className = 'on bad';
+        b.innerHTML = '<div class="sc-in"><div class="sc-img">?</div><div><div class="sc-nm">Code-barres inconnu</div><div class="sc-sub"><span>▮▮ ' + esc(code) + '</span></div><div class="sc-sub" style="margin-top:4px">Aucun produit actif n’a ce code-barres. Vérifiez la fiche dans COVO Pro (Produits).</div></div></div>'
+            + '<div class="sc-ft"><div class="sc-hint"><kbd>Échap</kbd> ferme</div><button type="button" class="sc-x" data-sc-x>✕ Fermer</button></div>';
+        hideT = setTimeout(hide, 15000);
+    }
+    function addCur() {
+        var p = CUR; if (!p) return; var kg = p.unitType === 'kg';
+        try { cxAddToCart(p.id); } catch (e) {}
+        if (!kg) hide(); else { var b = $('cxsc'); if (b) b.classList.remove('on'); }
+        var inp = $('cx-barcode'); if (inp) { inp.value = ''; inp.focus(); }
+    }
+    window.covoScanCardApi = { show: show, hide: hide };
+    // remplace le comportement « ajout direct » du champ de scan
+    window.cxBarcodeKeydown = function (e) {
+        var input = $('cx-barcode'); if (!input) return;
+        if (e.key === 'Escape') { if (CUR || ($('cxsc') && $('cxsc').classList.contains('on'))) { hide(); input.value = ''; } return; }
+        if (e.key !== 'Enter') return;
+        var code = (input.value || '').trim();
+        if (!code) { if (CUR) { e.preventDefault(); addCur(); } return; }
+        var list = []; try { list = products; } catch (x) {}
+        var p = list.filter(function (x) { return x.barcode && String(x.barcode) === code && x.active !== false; })[0] || list.filter(function (x) { return x.barcode && String(x.barcode) === code; })[0];
+        input.value = '';
+        if (!p) { showUnknown(code); try { if (typeof showScanToast === 'function') showScanToast('❌ Aucun produit avec ce code-barres', 'error'); } catch (x) {} return; }
+        show(p);
+    };
+    document.addEventListener('keydown', function (e) { if (e.key !== 'Escape') return; var b = $('cxsc'); if (b && b.classList.contains('on')) { hide(); var i = $('cx-barcode'); if (i) i.value = ''; } }, true);
+})();
+</script>
+
+<script>
+/* 🔎 Caisse Pro — barre de recherche avec résultats instantanés (MAJ-50)
+   En tapant (nom, famille, n° de fiche, code-barres) : une liste déroulante montre les articles avec photo, rayon, prix et stock.
+   ↑ ↓ pour choisir · Entrée ou clic = ouvrir la fiche · bouton ＋ = ajouter au panier · Échap = fermer. */
+(function () {
+    'use strict';
+    if (window._covoSearchPop) return; window._covoSearchPop = true;
+    function $(id) { return document.getElementById(id); }
+    function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
+    function norm(s) { return String(s || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, ''); }
+    function eur(n) { return (Math.round((+n || 0) * 100) / 100).toLocaleString('fr-FR', { minimumFractionDigits: 2, maximumFractionDigits: 2 }); }
+    var LIST = [], ACT = 0, MAX = 8;
+    var CSS = [
+        '#cxsp{position:fixed;z-index:9000;display:none;background:var(--bg-card,#fff);border:1.5px solid #10b981;border-radius:16px;box-shadow:0 18px 44px rgba(15,23,42,.22);overflow:hidden;max-height:min(70vh,560px);overflow-y:auto}',
+        '#cxsp.on{display:block;animation:cxspIn .14s ease-out}@keyframes cxspIn{from{opacity:0;transform:translateY(-4px)}to{opacity:1;transform:none}}',
+        '#cxsp .hd{display:flex;justify-content:space-between;align-items:center;padding:8px 14px;font-size:.7rem;font-weight:800;text-transform:uppercase;letter-spacing:.4px;color:var(--text-muted,#64748b);background:rgba(16,185,129,.07);border-bottom:1px solid var(--border-color,#e5e7eb)}',
+        '#cxsp .it{display:grid;grid-template-columns:46px minmax(0,1fr) auto auto;gap:12px;align-items:center;padding:9px 12px;cursor:pointer;border-bottom:1px solid var(--border-color,#eef2f7)}',
+        '#cxsp .it:last-of-type{border-bottom:none}#cxsp .it.act,#cxsp .it:hover{background:rgba(16,185,129,.11)}',
+        '#cxsp .im{width:46px;height:46px;border-radius:12px;background:linear-gradient(135deg,#ecfdf5,#d1fae5);display:flex;align-items:center;justify-content:center;font-weight:900;color:#059669;overflow:hidden;font-size:1.15rem}#cxsp .im img{width:100%;height:100%;object-fit:cover}',
+        '#cxsp .nm{font-size:.95rem;font-weight:800;color:var(--text-main,#0f172a);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#cxsp .nm mark{background:rgba(250,204,21,.5);color:inherit;border-radius:3px;padding:0 1px}',
+        '#cxsp .sb{font-size:.72rem;font-weight:700;color:var(--text-muted,#64748b);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin-top:2px}',
+        '#cxsp .pr{text-align:right;font-weight:900;font-size:1.05rem;color:#047857;white-space:nowrap}#cxsp .pr small{display:block;font-size:.66rem;font-weight:800;margin-top:2px}',
+        '#cxsp .pr .ok{color:#15803d}#cxsp .pr .lo{color:#b45309}#cxsp .pr .no{color:#b91c1c}',
+        '#cxsp .ad{width:36px;height:36px;border:none;border-radius:50%;background:linear-gradient(135deg,#10b981,#047857);color:#fff;font-size:1.25rem;font-weight:900;cursor:pointer;line-height:1;box-shadow:0 4px 10px rgba(4,120,87,.3)}#cxsp .ad:disabled{background:#cbd5e1;box-shadow:none;cursor:not-allowed}',
+        '#cxsp .ft{padding:7px 14px;font-size:.7rem;font-weight:700;color:var(--text-muted,#64748b);background:rgba(100,116,139,.06);display:flex;gap:12px;flex-wrap:wrap}#cxsp .ft kbd{font:800 .68rem inherit;font-family:inherit;border:1px solid #cbd5e1;border-bottom-width:2px;border-radius:5px;padding:0 5px;background:#fff;color:#334155}',
+        '#cxsp .em{padding:18px 14px;text-align:center;font-size:.86rem;font-weight:700;color:var(--text-muted,#64748b)}',
+        '#cx-search.sp-on{border-color:#10b981!important;box-shadow:0 0 0 4px rgba(16,185,129,.16)}',
+        '@media (max-width:560px){#cxsp .it{grid-template-columns:40px minmax(0,1fr) auto}#cxsp .ad{display:none}#cxsp .im{width:40px;height:40px}}'
+    ].join('\n');
+    function css() { if ($('cxsp-css')) return; var s = document.createElement('style'); s.id = 'cxsp-css'; s.textContent = CSS; document.head.appendChild(s); }
+    function pop() { var b = $('cxsp'); if (b) return b; css(); b = document.createElement('div'); b.id = 'cxsp'; b.setAttribute('role', 'listbox'); document.body.appendChild(b);
+        b.addEventListener('mousedown', function (e) { e.preventDefault(); });
+        b.addEventListener('click', function (e) {
+            var ad = e.target.closest('.ad'), it = e.target.closest('.it'); if (!it) return;
+            var p = LIST[+it.getAttribute('data-i')]; if (!p) return;
+            if (ad) { if (!ad.disabled) { try { cxAddToCart(p.id); } catch (x) {} } return; }
+            choose(p);
+        });
+        return b; }
+    function place() {
+        var inp = $('cx-search'), b = $('cxsp'); if (!inp || !b) return; var r = inp.getBoundingClientRect(), w = Math.max(r.width, 420);
+        b.style.left = Math.max(8, Math.min(r.left, window.innerWidth - w - 8)) + 'px'; b.style.top = (r.bottom + 6) + 'px'; b.style.width = Math.min(w, window.innerWidth - 16) + 'px';
+    }
+    function match(p, q, nq) {
+        if (p.active === false) return 0;
+        var name = norm(p.name), bc = String(p.barcode || ''), cat = norm(p.category), score = 0;
+        if (bc && bc === q.trim()) return 100;
+        if (bc && bc.indexOf(q.trim()) >= 0 && /^\d{3,}$/.test(q.trim())) score = 60;
+        var ok = false; try { if (typeof window._covoProdMatch === 'function') ok = !!window._covoProdMatch(p, q); } catch (e) {}
+        var toks = nq.split(/\s+/).filter(Boolean);
+        var all = toks.length && toks.every(function (t) { return name.indexOf(t) >= 0 || cat.indexOf(t) >= 0 || bc.indexOf(t) >= 0; });
+        if (!ok && !all && !score) return 0;
+        if (name === nq) score = Math.max(score, 90); else if (name.indexOf(nq) === 0) score = Math.max(score, 80); else if (all) score = Math.max(score, 55 + (name.indexOf(nq) >= 0 ? 10 : 0)); else score = Math.max(score, 30);
+        return score;
+    }
+    function hl(name, q) {
+        var s = String(name || ''), nn = norm(s), toks = norm(q).split(/\s+/).filter(function (t) { return t.length > 0; }), marks = [];
+        toks.forEach(function (t) { var i = nn.indexOf(t); if (i >= 0) marks.push([i, i + t.length]); });
+        if (!marks.length) return esc(s); marks.sort(function (a, b) { return a[0] - b[0]; });
+        var out = '', pos = 0; marks.forEach(function (m) { if (m[0] < pos) return; out += esc(s.slice(pos, m[0])) + '<mark>' + esc(s.slice(m[0], m[1])) + '</mark>'; pos = m[1]; }); return out + esc(s.slice(pos));
+    }
+    function render() {
+        var inp = $('cx-search'); if (!inp) return; var q = inp.value.trim(), b = pop();
+        if (q.length < 1) { close(); return; }
+        var nq = norm(q), P = []; try { P = products; } catch (e) {}
+        var res = []; P.forEach(function (p) { var s = match(p, q, nq); if (s > 0) res.push({ p: p, s: s }); });
+        res.sort(function (a, b2) { return b2.s - a.s || String(a.p.name).localeCompare(String(b2.p.name), 'fr'); });
+        var total = res.length; LIST = res.slice(0, MAX).map(function (x) { return x.p; }); ACT = 0;
+        b.innerHTML = '<div class="hd"><span>' + (total ? total + ' article' + (total > 1 ? 's' : '') + ' trouvé' + (total > 1 ? 's' : '') : 'Recherche') + '</span><span>' + (total > MAX ? MAX + ' premiers affichés' : '') + '</span></div>'
+            + (LIST.length ? LIST.map(function (p, i) {
+                var kg = p.unitType === 'kg', st = parseFloat(p.stock) || 0, out = st <= 0, low = !out && st <= (kg ? 0.5 : 5), has = !!(p.img && !/placehold/i.test(p.img));
+                return '<div class="it' + (i === 0 ? ' act' : '') + '" role="option" data-i="' + i + '"><div class="im">' + (has ? '<img src="' + esc(p.img) + '" alt="" loading="lazy" onerror="this.remove()">' : esc((p.name || '?').trim().charAt(0).toUpperCase())) + '</div>'
+                    + '<div style="min-width:0"><div class="nm">' + hl(p.name, q) + '</div><div class="sb">' + esc(p.category || '—') + (p.barcode ? ' · ' + esc(p.barcode) : '') + '</div></div>'
+                    + '<div class="pr">' + eur(kg ? p.pricePerKg : p.price) + ' €' + (kg ? '/kg' : '') + '<small class="' + (out ? 'no' : low ? 'lo' : 'ok') + '">' + (out ? 'Rupture' : (low ? 'Stock bas : ' : 'Stock : ') + (kg ? st.toFixed(1) + ' kg' : st)) + '</small></div>'
+                    + '<button type="button" class="ad" title="Ajouter au panier"' + (out ? ' disabled' : '') + '>＋</button></div>';
+            }).join('') : '<div class="em">Aucun article ne correspond à « ' + esc(q) + ' ».</div>')
+            + '<div class="ft"><span><kbd>↑</kbd> <kbd>↓</kbd> choisir</span><span><kbd>Entrée</kbd> ouvrir la fiche</span><span><kbd>＋</kbd> ajouter au panier</span><span><kbd>Échap</kbd> fermer</span></div>';
+        place(); b.classList.add('on'); inp.classList.add('sp-on');
+    }
+    function close() { var b = $('cxsp'); if (b) b.classList.remove('on'); var i = $('cx-search'); if (i) i.classList.remove('sp-on'); LIST = []; }
+    function setAct(n) { var b = $('cxsp'); if (!b || !LIST.length) return; ACT = (n + LIST.length) % LIST.length; b.querySelectorAll('.it').forEach(function (e, i) { e.classList.toggle('act', i === ACT); if (i === ACT) e.scrollIntoView({ block: 'nearest' }); }); }
+    function choose(p) { close(); var api = window.covoScanCardApi; if (api) api.show(p); }
+    function init() {
+        var inp = $('cx-search'); if (!inp) return false; if (inp._sp) return true; inp._sp = true;
+        inp.addEventListener('input', render); inp.addEventListener('focus', function () { if (inp.value.trim()) render(); });
+        inp.addEventListener('blur', function () { setTimeout(close, 120); });
+        inp.addEventListener('keydown', function (e) {
+            var b = $('cxsp'), on = b && b.classList.contains('on');
+            if (e.key === 'ArrowDown') { if (!on) render(); else setAct(ACT + 1); e.preventDefault(); }
+            else if (e.key === 'ArrowUp') { if (on) { setAct(ACT - 1); e.preventDefault(); } }
+            else if (e.key === 'Enter' && on && LIST[ACT]) { e.preventDefault(); choose(LIST[ACT]); }
+            else if (e.key === 'Escape') close();
+        });
+        window.addEventListener('resize', function () { if ($('cxsp') && $('cxsp').classList.contains('on')) place(); });
+        window.addEventListener('scroll', function () { if ($('cxsp') && $('cxsp').classList.contains('on')) place(); }, true);
+        return true;
+    }
+    var tries = 0; (function go() { if (!init() && ++tries < 60) setTimeout(go, 500); })();
+})();
+</script>
+
+<script>
 /* 🎙️ Assistant vocal+ (MAJ-48) — COVO Pro et Caisse Pro
    • Actions par la voix : « cherche coca », « ajoute 2 coca au panier », « ouvre le panier », « vide le panier », « va dans statistiques »
    • Questions sur vos données : ventes du jour / hier / semaine / mois, ruptures, stock bas, DLC, stock et prix d'un produit, meilleures ventes
@@ -9820,13 +10032,13 @@ body.dark-mode .cxui-kpi.main .v { color:#34d399; }
 
 <script>
 /* 📦 Version de l'application (ajoutée automatiquement à chaque mise à jour de la suite COVO)
-   • petite mention « v48 » en bas à gauche ; un clic affiche les détails
+   • petite mention « v50 » en bas à gauche ; un clic affiche les détails
    • la version utilisée sur cet appareil est notée (covo_app_versions) pour le rapport de COVO Pro
    • COVO Pro : rapport « 📦 Versions de la suite » (version en ligne de chaque satellite, nouveautés, mises à jour à faire) */
 (function () {
     'use strict';
     if (window.COVO_VERSION) return;
-    var ME = { app: 'caisse', name: 'Caisse Pro', v: '48', date: '2026-11-28', maj: 'MAJ-48' };
+    var ME = { app: 'caisse', name: 'Caisse Pro', v: '50', date: '2026-11-28', maj: 'MAJ-50' };
     window.COVO_VERSION = ME;
     var MAN = {};            // copie du manifeste au moment de la mise à jour (sert hors ligne)
     var URL_MAN = '../versions.json';
