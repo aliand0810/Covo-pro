@@ -541,7 +541,7 @@ return tinf_uncompress;
 })();
 </script>
 <meta charset="UTF-8">
-<meta name="covo-version" content="v50 · 2026-11-28">
+<meta name="covo-version" content="v55 · 2026-11-28">
 <style id="covo-boot">body{visibility:hidden!important}html{background:#f4f6fb}html.covo-boot-dark{background:#0b1220}</style>
 <script>
 /* Ouverture sans « page compactée » : rien n'est affiché tant que la page n'a pas tous ses styles
@@ -9364,7 +9364,7 @@ body.dark-mode .cxui-kpi.main .v { color:#34d399; }
 /* 📷 Caisse Pro — fiche article au scan (MAJ-50)
    Un code-barres scanné dans « Scanner un code-barres + Entrée » affiche d'abord la FICHE de l'article
    (photo, nom, prix en grand, stock, rayon, code-barres, DLC, TVA, prix au kg, promo, déjà au panier).
-   L'article n'est PAS ajouté tout seul : bouton « Ajouter au panier » ou Entrée (champ vide). Échap ferme. */
+   MAJ-52 : bouton ℹ️ seul — ouvre une fenêtre pour scanner un article et voir sa fiche (sans ajout) ; sinon le scan ajoute directement au panier. Échap ferme. */
 (function () {
     'use strict';
     if (window._covoScanCard) return; window._covoScanCard = true;
@@ -9395,14 +9395,24 @@ body.dark-mode .cxui-kpi.main .v { color:#34d399; }
         '#cxsc.bad{border-color:#fca5a5}#cxsc.bad .sc-in{grid-template-columns:70px minmax(0,1fr)}#cxsc.bad .sc-img{width:70px;height:70px;background:#fee2e2;color:#dc2626;font-size:2rem;border-color:rgba(220,38,38,.25)}',
         '#cxsc.out{border-color:#fca5a5}#cxsc.out .sc-pr .pv{color:#b91c1c}',
         '@media (max-width:640px){#cxsc .sc-in{grid-template-columns:84px minmax(0,1fr)}#cxsc .sc-img{width:84px;height:84px}#cxsc .sc-pr{grid-column:1/-1;text-align:left;display:flex;align-items:baseline;gap:12px;flex-wrap:wrap}#cxsc .sc-pr .pv{font-size:2.1rem}}',
+        '#cxsc-info{flex:none;width:44px;height:44px;display:inline-flex;align-items:center;justify-content:center;border:1.5px solid var(--border-color,#cbd5e1);background:var(--bg-card,#fff);border-radius:50%;font-size:1.2rem;line-height:1;cursor:pointer;padding:0;transition:.15s}',
+        '#cxsc-info:hover{border-color:#10b981;box-shadow:0 0 0 4px rgba(16,185,129,.16)}#cxsc-info.on{background:linear-gradient(135deg,#10b981,#047857);border-color:#047857}',
+        '#cxscm{position:fixed;inset:0;z-index:9500;background:rgba(15,23,42,.55);display:flex;align-items:flex-start;justify-content:center;padding:8vh 12px 12px;overflow-y:auto;animation:cxscmIn .15s ease-out}@keyframes cxscmIn{from{opacity:0}to{opacity:1}}',
+        '#cxscm .mb{width:min(760px,100%);background:var(--bg-card,#fff);border-radius:20px;padding:16px 18px 18px;box-shadow:0 30px 70px rgba(0,0,0,.35)}',
+        '#cxscm .mh{display:flex;align-items:center;justify-content:space-between;margin-bottom:4px}#cxscm .mt{font-size:1.25rem;font-weight:900;color:var(--text-main,#0f172a)}',
+        '#cxscm .mx{border:none;background:rgba(100,116,139,.15);color:var(--text-main,#334155);width:36px;height:36px;border-radius:50%;font-size:1rem;font-weight:900;cursor:pointer}',
+        '#cxscm .ms{font-size:.82rem;font-weight:700;color:var(--text-muted,#64748b);margin-bottom:12px}',
+        '#cxscm #cxscm-inp{width:100%;box-sizing:border-box;border-color:#10b981;box-shadow:0 0 0 4px rgba(16,185,129,.18);font-size:1.05rem}',
+        '#cxscm #cxsc{margin:14px 0 0;box-shadow:none}',
         'body.dark-mode #cxsc .sc-hint kbd{background:#1f2937;color:#e5e7eb;border-color:#475569}'
     ].join('\n');
     function css() { if ($('cxsc-css')) return; var s = document.createElement('style'); s.id = 'cxsc-css'; s.textContent = CSS; document.head.appendChild(s); }
+    function anchor() { var sr = $('cx-search'); if (sr && sr.parentElement) return sr.parentElement; var i = $('cx-barcode'); return i ? i.parentElement : null; }
     function box() {
         var b = $('cxsc'); if (b) return b;
         var inp = $('cx-barcode'); if (!inp) return null;
         css(); b = document.createElement('div'); b.id = 'cxsc'; b.setAttribute('role', 'status'); b.setAttribute('aria-live', 'polite');
-        var row = inp.parentElement; row.insertAdjacentElement('afterend', b);
+        var row = anchor() || inp.parentElement; row.insertAdjacentElement('afterend', b);
         b.addEventListener('click', function (e) {
             var t = e.target.closest('button'); if (!t) return;
             if (t.hasAttribute('data-sc-add')) addCur(); else if (t.hasAttribute('data-sc-x')) hide();
@@ -9451,23 +9461,68 @@ body.dark-mode .cxui-kpi.main .v { color:#34d399; }
         var p = CUR; if (!p) return; var kg = p.unitType === 'kg';
         try { cxAddToCart(p.id); } catch (e) {}
         if (!kg) hide(); else { var b = $('cxsc'); if (b) b.classList.remove('on'); }
-        var inp = $('cx-barcode'); if (inp) { inp.value = ''; inp.focus(); }
+        var inp = $(MOD ? 'cxscm-inp' : 'cx-barcode'); if (inp) { inp.value = ''; inp.focus(); }
     }
     window.covoScanCardApi = { show: show, hide: hide };
     // remplace le comportement « ajout direct » du champ de scan
+    var MOD = false;
+    function lookup(code) {
+        var list = []; try { list = products; } catch (x) {}
+        return list.filter(function (x) { return x.barcode && String(x.barcode) === code && x.active !== false; })[0] || list.filter(function (x) { return x.barcode && String(x.barcode) === code; })[0];
+    }
+    function closeMod() {
+        var m = $('cxscm'); if (!m) { MOD = false; return; }
+        var f = $('cxsc'), inp = $('cx-barcode'); hide();
+        var an = anchor(); if (f && an) an.insertAdjacentElement('afterend', f);
+        m.remove(); MOD = false; var bt = $('cxsc-info'); if (bt) bt.classList.remove('on'); if (inp) inp.focus();
+    }
+    function openMod() {
+        if ($('cxscm')) { var q = $('cxscm-inp'); if (q) q.focus(); return; }
+        var f = box(); css(); hide(); MOD = true;
+        var m = document.createElement('div'); m.id = 'cxscm';
+        m.innerHTML = '<div class="mb" role="dialog" aria-label="Infos article"><div class="mh"><div class="mt">ℹ️ Infos article</div><button type="button" class="mx" aria-label="Fermer">✕</button></div>'
+            + '<div class="ms">Scannez l’article pour voir ses informations — il ne sera pas ajouté au panier.</div>'
+            + '<input type="text" id="cxscm-inp" class="cx-input" placeholder="📷 Scannez le code-barres + Entrée…" autocomplete="off"><div id="cxscm-slot"></div></div>';
+        document.body.appendChild(m);
+        if (f) m.querySelector('#cxscm-slot').appendChild(f);
+        var bt = $('cxsc-info'); if (bt) bt.classList.add('on');
+        m.addEventListener('mousedown', function (e) { if (e.target === m) closeMod(); });
+        m.querySelector('.mx').addEventListener('click', closeMod);
+        var inp = m.querySelector('#cxscm-inp');
+        inp.addEventListener('keydown', function (e) {
+            if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closeMod(); return; }
+            if (e.key !== 'Enter') return; e.preventDefault();
+            var code = (inp.value || '').trim();
+            if (!code) { if (CUR) addCur(); return; }
+            inp.value = ''; var p = lookup(code);
+            if (!p) showUnknown(code); else show(p);
+        });
+        setTimeout(function () { inp.focus(); }, 30);
+    }
+    function mkBtn() {
+        var inp = $('cx-barcode'); if (!inp) return false; if ($('cxsc-info')) return true;
+        css(); var bt = document.createElement('button'); bt.type = 'button'; bt.id = 'cxsc-info';
+        bt.title = 'Infos article : scanner un article pour voir sa fiche'; bt.setAttribute('aria-label', 'Infos article');
+        bt.textContent = 'ℹ️';
+        bt.addEventListener('click', function () { if ($('cxscm')) closeMod(); else openMod(); });
+        inp.insertAdjacentElement('afterend', bt);
+        var tb = inp.parentElement; if (tb && getComputedStyle(tb).display.indexOf('flex') < 0) { tb.style.display = 'flex'; tb.style.gap = '8px'; tb.style.alignItems = 'center'; inp.style.flex = '1'; }
+        return true;
+    }
+    var tries = 0; (function go() { if (!mkBtn() && ++tries < 60) setTimeout(go, 500); })();
     window.cxBarcodeKeydown = function (e) {
         var input = $('cx-barcode'); if (!input) return;
-        if (e.key === 'Escape') { if (CUR || ($('cxsc') && $('cxsc').classList.contains('on'))) { hide(); input.value = ''; } return; }
+        if (e.key === 'Escape') { if (MOD) closeMod(); else if (CUR) hide(); input.value = ''; return; }
         if (e.key !== 'Enter') return;
         var code = (input.value || '').trim();
         if (!code) { if (CUR) { e.preventDefault(); addCur(); } return; }
-        var list = []; try { list = products; } catch (x) {}
-        var p = list.filter(function (x) { return x.barcode && String(x.barcode) === code && x.active !== false; })[0] || list.filter(function (x) { return x.barcode && String(x.barcode) === code; })[0];
-        input.value = '';
-        if (!p) { showUnknown(code); try { if (typeof showScanToast === 'function') showScanToast('❌ Aucun produit avec ce code-barres', 'error'); } catch (x) {} return; }
-        show(p);
+        var p = lookup(code); input.value = '';
+        hide();                // sans le bouton ℹ️ : ajout direct au panier
+        if (!p) { try { if (typeof showScanToast === 'function') showScanToast('❌ Aucun produit avec ce code-barres', 'error'); } catch (x) {} try { input.select(); } catch (x) {} return; }
+        try { cxAddToCart(p.id); } catch (x) {}
+        input.focus();
     };
-    document.addEventListener('keydown', function (e) { if (e.key !== 'Escape') return; var b = $('cxsc'); if (b && b.classList.contains('on')) { hide(); var i = $('cx-barcode'); if (i) i.value = ''; } }, true);
+    document.addEventListener('keydown', function (e) { if (e.key !== 'Escape') return; if (MOD) { closeMod(); return; } var b = $('cxsc'); if (b && b.classList.contains('on')) { hide(); var i = $('cx-barcode'); if (i) i.value = ''; } }, true);
 })();
 </script>
 
@@ -9569,6 +9624,153 @@ body.dark-mode .cxui-kpi.main .v { color:#34d399; }
         return true;
     }
     var tries = 0; (function go() { if (!init() && ++tries < 60) setTimeout(go, 500); })();
+})();
+</script>
+
+<script>
+/* 🎁 Caisse Pro — « Client fidélité » repliable (MAJ-53)
+   Replié par défaut ; un clic sur l'en-tête le déploie. S'ouvre tout seul si un client est déjà choisi
+   ou si le mode de paiement (crédit / échelonné) en a besoin. */
+(function () {
+    'use strict';
+    if (window._covoClientFold) return; window._covoClientFold = true;
+    function $(id) { return document.getElementById(id); }
+    var manual = null, wasVis = false, head = null, prevNeed = false;
+    var CSS = '.cx-client-picker-box.cpc-off>:not(.cpc-head){display:none!important}'
+        + '.cpc-head{display:flex;align-items:center;gap:8px;width:100%;border:none;background:transparent;padding:2px 0;cursor:pointer;font-family:inherit;text-align:left;color:var(--text-main,#334155)}'
+        + '.cpc-head .t{flex:1;font-size:.78rem;font-weight:800;text-transform:uppercase;letter-spacing:.3px}.cpc-head .t small{display:block;font-size:.68rem;font-weight:700;text-transform:none;letter-spacing:0;color:var(--text-muted,#64748b);margin-top:1px}'
+        + '.cpc-head .ch{font-size:.9rem;font-weight:900;color:#64748b;transition:transform .18s}.cx-client-picker-box:not(.cpc-off) .cpc-head .ch{transform:rotate(180deg)}'
+        + '.cx-client-picker-box:not(.cpc-off) .cpc-head{margin-bottom:6px}';
+    function vis(e) { return !!e && e.style.display !== 'none' && getComputedStyle(e).display !== 'none'; }
+    function setOpen(open) {
+        var box = document.querySelector('#cx-client-picker .cx-client-picker-box'); if (!box) return;
+        box.classList.toggle('cpc-off', !open); if (head) head.setAttribute('aria-expanded', open ? 'true' : 'false');
+    }
+    function sync() {
+        var pk = $('cx-client-picker'), box = pk && pk.querySelector('.cx-client-picker-box'); if (!box || !head) return;
+        var v = vis(pk); if (v && !wasVis) manual = null; wasVis = v; if (!v) return;
+        var sel = $('cx-client-selected'), has = vis(sel) && sel.textContent.trim().length > 0;
+        var need = vis($('cx-pay-credit-inputs')) || vis($('cx-pay-echel-inputs'));
+        if (need && !prevNeed) manual = null; prevNeed = need;
+        var sub = head.querySelector('small'); if (sub) sub.textContent = has ? '✅ ' + sel.textContent.trim().replace(/\s+/g, ' ').slice(0, 60) : (need ? 'Requis pour ce paiement' : 'Optionnel — points fidélité du client');
+        setOpen(manual !== null ? manual : (has || need));
+    }
+    function init() {
+        var pk = $('cx-client-picker'), box = pk && pk.querySelector('.cx-client-picker-box'); if (!box) return false; if (head) return true;
+        var st = document.createElement('style'); st.textContent = CSS; document.head.appendChild(st);
+        head = document.createElement('button'); head.type = 'button'; head.className = 'cpc-head'; head.setAttribute('aria-expanded', 'false');
+        head.innerHTML = '<span style="font-size:1.1rem">🎁</span><span class="t">Client fidélité<small>Optionnel — points fidélité du client</small></span><span class="ch">▾</span>';
+        head.addEventListener('click', function () { manual = box.classList.contains('cpc-off'); setOpen(manual); });
+        box.insertBefore(head, box.firstChild);
+        var lab = box.querySelector('label'); if (lab) lab.style.display = 'none';
+        var hint = $('cx-client-picker-hint'); if (hint) hint.style.display = 'none';
+        box.classList.add('cpc-off');
+        var mo = new MutationObserver(sync);
+        ['cx-client-picker', 'cx-client-selected', 'cx-pay-credit-inputs', 'cx-pay-echel-inputs'].forEach(function (id) { var e = $(id); if (e) mo.observe(e, { attributes: true, attributeFilter: ['style', 'class'], childList: true, characterData: true, subtree: id === 'cx-client-selected' }); });
+        sync(); return true;
+    }
+    var tries = 0; (function go() { if (!init() && ++tries < 60) setTimeout(go, 500); })();
+})();
+</script>
+
+<script>
+/* 🔎📷 Caisse Pro — la barre de recherche sert aussi de scanner (MAJ-55)
+   Un code-barres scanné (ou tapé) dans « Rechercher » + Entrée → l'article est ajouté au panier.
+   La barre « Scanner un code-barres » séparée disparaît ; le bouton ℹ️ devient discret, au bout de la ligne de recherche. */
+(function () {
+    'use strict';
+    if (window._covoScanInSearch) return; window._covoScanInSearch = true;
+    function $(id) { return document.getElementById(id); }
+    var st = document.createElement('style');
+    st.textContent = '#cx-panel-produits .cx-toolbar.sis-hide{display:none!important}'
+        + '#cxsc-info.sis{width:34px;height:34px;font-size:.95rem;border-color:transparent;background:transparent;opacity:.55;box-shadow:none;margin-left:auto}'
+        + '#cxsc-info.sis:hover,#cxsc-info.sis.on{opacity:1}#cxsc-info.sis:hover{border-color:var(--border-color,#cbd5e1);background:var(--bg-card,#fff);box-shadow:none}#cxsc-info.sis.on{border-color:#047857}';
+    document.head.appendChild(st);
+    function lookup(code) {
+        var L = []; try { L = products; } catch (e) {}
+        return L.filter(function (x) { return x.barcode && String(x.barcode) === code && x.active !== false; })[0] || L.filter(function (x) { return x.barcode && String(x.barcode) === code; })[0];
+    }
+    function clearSearch(inp) { inp.value = ''; try { cxRenderProducts(); } catch (e) {} var pop = $('cxsp'); if (pop) pop.classList.remove('on'); inp.classList.remove('sp-on'); }
+    document.addEventListener('keydown', function (e) {
+        var inp = $('cx-search'); if (!inp || e.target !== inp || e.key !== 'Enter') return;
+        var code = (inp.value || '').trim(); if (!code) return;
+        var p = lookup(code);
+        if (p) {
+            e.preventDefault(); e.stopImmediatePropagation(); clearSearch(inp);
+            try { cxAddToCart(p.id); } catch (x) {} inp.focus(); return;
+        }
+        if (/^\d{8,}$/.test(code)) {        // ressemble à un code-barres mais inconnu
+            e.preventDefault(); e.stopImmediatePropagation();
+            try { if (typeof showScanToast === 'function') showScanToast('❌ Aucun produit avec ce code-barres', 'error'); } catch (x) {}
+            try { inp.select(); } catch (x) {} var pop = $('cxsp'); if (pop) pop.classList.remove('on');
+        }
+    }, true);
+    window.cxFocusBarcode = function () { var i = $('cx-search'); if (i) i.focus(); };
+    function init() {
+        var inp = $('cx-search'), bc = $('cx-barcode'), bt = $('cxsc-info'); if (!inp || !bc || !bt || !$('cxui-sort')) return false;
+        var bar = inp.parentElement; if (bar.classList.contains('sis-done')) return true;
+        if (bc.parentElement !== bar) bc.parentElement.classList.add('sis-hide');
+        inp.setAttribute('placeholder', '🔍 Rechercher ou scanner un code-barres…');
+        bt.classList.add('sis'); bt.title = 'Infos article : scanner pour voir la fiche (sans ajouter)'; bar.appendChild(bt);
+        bar.classList.add('sis-done'); return true;
+    }
+    var t = 0; (function go() { if (!init() && ++t < 60) setTimeout(go, 400); else setTimeout(init, 2000); })();
+})();
+</script>
+
+<script>
+/* 🗑️ COVO Pro + Caisse Pro — confirmation esthétique avant de vider le panier (MAJ-54) */
+(function () {
+    'use strict';
+    if (window._covoClearConfirm) return; window._covoClearConfirm = true;
+    function $(id) { return document.getElementById(id); }
+    function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
+    var CSS = '#cvc-ov{position:fixed;inset:0;z-index:99990;background:rgba(15,23,42,.55);backdrop-filter:blur(3px);display:flex;align-items:center;justify-content:center;padding:16px;animation:cvcIn .15s ease-out}@keyframes cvcIn{from{opacity:0}to{opacity:1}}'
+        + '#cvc-ov .bx{width:min(420px,100%);background:var(--bg-card,#fff);color:var(--text-main,#0f172a);border-radius:22px;padding:24px 22px 20px;text-align:center;box-shadow:0 30px 70px rgba(0,0,0,.4);animation:cvcPop .2s cubic-bezier(.2,1.3,.4,1)}@keyframes cvcPop{from{transform:scale(.9);opacity:0}to{transform:none;opacity:1}}'
+        + '#cvc-ov .ic{width:68px;height:68px;margin:0 auto 12px;border-radius:50%;background:linear-gradient(135deg,#fee2e2,#fecaca);display:flex;align-items:center;justify-content:center;font-size:2rem;box-shadow:0 0 0 8px rgba(239,68,68,.1)}'
+        + '#cvc-ov h3{margin:0 0 6px;font-size:1.3rem;font-weight:900}#cvc-ov .sb{font-size:.9rem;font-weight:600;color:var(--text-muted,#64748b);margin:0 0 14px}'
+        + '#cvc-ov .sm{background:rgba(100,116,139,.09);border-radius:14px;padding:10px 14px;margin-bottom:16px;text-align:left;font-size:.85rem;font-weight:700}'
+        + '#cvc-ov .sm .r{display:flex;justify-content:space-between;gap:10px;padding:2px 0}#cvc-ov .sm .r span:first-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#cvc-ov .sm .r.m{color:var(--text-muted,#64748b);font-weight:600}'
+        + '#cvc-ov .sm .tt{display:flex;justify-content:space-between;border-top:1px dashed rgba(100,116,139,.4);margin-top:6px;padding-top:6px;font-size:.95rem;font-weight:900}'
+        + '#cvc-ov .bt{display:flex;gap:10px}#cvc-ov button{flex:1;border:none;border-radius:14px;padding:13px 10px;font:900 .95rem inherit;font-family:inherit;cursor:pointer}'
+        + '#cvc-ov .no{background:rgba(100,116,139,.15);color:var(--text-main,#334155)}#cvc-ov .yes{background:linear-gradient(135deg,#ef4444,#b91c1c);color:#fff;box-shadow:0 8px 18px rgba(185,28,28,.35)}#cvc-ov button:focus-visible{outline:3px solid #10b981;outline-offset:2px}';
+    function info() {
+        var c = []; try { c = cart; } catch (e) {}
+        var units = c.reduce(function (s, l) { return s + (parseFloat(l.quantity) || 0); }, 0), tot = '';
+        try { if (typeof cxCartTotal === 'function') tot = cxCartTotal().toFixed(2) + ' €'; else if ($('cart-total')) tot = $('cart-total').textContent.trim(); } catch (e) {}
+        return { c: c, units: units, tot: tot };
+    }
+    function ask(onYes) {
+        if ($('cvc-ov')) return; var i = info();
+        if (!$('cvc-css')) { var s = document.createElement('style'); s.id = 'cvc-css'; s.textContent = CSS; document.head.appendChild(s); }
+        var rows = i.c.slice(0, 3).map(function (l) { var q = parseFloat(l.quantity) || 0; return '<div class="r"><span>' + esc(l.name) + '</span><span>× ' + (l.unitType === 'kg' ? q.toFixed(3) : q) + '</span></div>'; }).join('');
+        if (i.c.length > 3) rows += '<div class="r m"><span>… et ' + (i.c.length - 3) + ' autre' + (i.c.length - 3 > 1 ? 's' : '') + ' article' + (i.c.length - 3 > 1 ? 's' : '') + '</span><span></span></div>';
+        var o = document.createElement('div'); o.id = 'cvc-ov';
+        o.innerHTML = '<div class="bx" role="alertdialog" aria-modal="true" aria-labelledby="cvc-t"><div class="ic">🗑️</div><h3 id="cvc-t">Vider le panier ?</h3>'
+            + '<p class="sb">Les ' + i.c.length + ' ligne' + (i.c.length > 1 ? 's' : '') + ' du panier seront supprimées. Cette action est irréversible.</p>'
+            + '<div class="sm">' + rows + (i.tot ? '<div class="tt"><span>Total du panier</span><span>' + esc(i.tot) + '</span></div>' : '') + '</div>'
+            + '<div class="bt"><button type="button" class="no">Annuler</button><button type="button" class="yes">🗑️ Oui, vider</button></div></div>';
+        document.body.appendChild(o);
+        function close() { document.removeEventListener('keydown', key, true); o.remove(); }
+        function key(e) { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(); } else if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); close(); onYes(); } }
+        o.addEventListener('mousedown', function (e) { if (e.target === o) close(); });
+        o.querySelector('.no').addEventListener('click', close);
+        o.querySelector('.yes').addEventListener('click', function () { close(); onYes(); });
+        document.addEventListener('keydown', key, true);
+        o.querySelector('.no').focus();
+    }
+    var BYPASS = false;
+    function wrap(name) {
+        var orig = window[name]; if (typeof orig !== 'function' || orig._cvc) return;
+        var w = function () {
+            var self = this, args = arguments, n = 0; try { n = cart.length; } catch (e) {}
+            if (BYPASS || !n) return orig.apply(self, args);
+            ask(function () { var oc = window.confirm; window.confirm = function () { return true; }; BYPASS = true; try { orig.apply(self, args); } finally { BYPASS = false; window.confirm = oc; } });
+        };
+        w._cvc = true; window[name] = w;
+    }
+    function init() { wrap('cxClearCart'); wrap('emptyCart'); return (window.cxClearCart && window.cxClearCart._cvc) || (window.emptyCart && window.emptyCart._cvc); }
+    var t = 0; (function go() { if (!init() && ++t < 40) setTimeout(go, 500); else setTimeout(init, 1500); })();
 })();
 </script>
 
@@ -10032,13 +10234,13 @@ body.dark-mode .cxui-kpi.main .v { color:#34d399; }
 
 <script>
 /* 📦 Version de l'application (ajoutée automatiquement à chaque mise à jour de la suite COVO)
-   • petite mention « v50 » en bas à gauche ; un clic affiche les détails
+   • petite mention « v55 » en bas à gauche ; un clic affiche les détails
    • la version utilisée sur cet appareil est notée (covo_app_versions) pour le rapport de COVO Pro
    • COVO Pro : rapport « 📦 Versions de la suite » (version en ligne de chaque satellite, nouveautés, mises à jour à faire) */
 (function () {
     'use strict';
     if (window.COVO_VERSION) return;
-    var ME = { app: 'caisse', name: 'Caisse Pro', v: '50', date: '2026-11-28', maj: 'MAJ-50' };
+    var ME = { app: 'caisse', name: 'Caisse Pro', v: '55', date: '2026-11-28', maj: 'MAJ-55' };
     window.COVO_VERSION = ME;
     var MAN = {};            // copie du manifeste au moment de la mise à jour (sert hors ligne)
     var URL_MAN = '../versions.json';
