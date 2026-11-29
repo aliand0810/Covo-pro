@@ -153,7 +153,30 @@
     }
     window.covoIntro = { play: play, finish: finish, enter: enter, apps: APPS };
     if (MODE === 'auto') play();
-    else if (MODE === 'continue') document.addEventListener('click', function (e) { var b = e.target && e.target.closest && e.target.closest('#splash-continue-btn'); if (b) play({ app: 'app' }); }, true);
+    else if (MODE === 'continue') {
+        /* COVO Pro (MAJ-65) : l'animation se joue à CHAQUE entrée dans l'interface, quel que soit le chemin :
+           « Accéder à l'application », « Ignorer et continuer », « Continuer sans connexion », « Reconnecter »,
+           restauration Drive, ou session déjà ouverte (pas d'écran de connexion). Rejouée après une déconnexion. */
+        var shown = false;
+        var $ = function (id) { return document.getElementById(id); };
+        var logged = function () { try { return !!(typeof currentUser !== 'undefined' && currentUser); } catch (x) { return false; } };
+        var vis = function (e) { return !!e && e.style.display !== 'none' && getComputedStyle(e).display !== 'none'; };
+        var loginOpen = function () { var m = $('login-modal'); return !!m && (m.classList.contains('active') || vis(m)); };
+        var trigger = function () { if (shown || el) return; shown = true; play({ app: 'app', force: true }); };
+        document.addEventListener('click', function (e) {
+            var t = e.target && e.target.closest && e.target.closest('#login-splash button, #splash-continue-btn, #splash-ignore-new'); if (!t) return;
+            var txt = (t.id || '') + ' ' + (t.textContent || '') + ' ' + (t.getAttribute('onclick') || '');
+            if (/splash-continue-btn|splash-ignore-new|acc[ée]der|continuer|ignorer|reconnect|_splashContinueOffline/i.test(txt) && !/r[ée]essayer/i.test(txt)) setTimeout(trigger, 0);
+        }, true);
+        var boot = function () {
+            var sp = $('login-splash');
+            if (sp && window.MutationObserver) new MutationObserver(function () { if (!vis(sp) && logged() && !loginOpen()) trigger(); }).observe(sp, { attributes: true, attributeFilter: ['style', 'class'] });
+            var lm = $('login-modal');
+            if (lm && window.MutationObserver) new MutationObserver(function () { if (loginOpen()) shown = false; }).observe(lm, { attributes: true, attributeFilter: ['style', 'class'] });
+            setTimeout(function () { if (logged() && !loginOpen() && !vis($('login-splash'))) trigger(); }, 1800);   // session déjà ouverte
+        };
+        if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot); else boot();
+    }
 })();
 </script>
 
@@ -698,7 +721,7 @@ return tinf_uncompress;
 })();
 </script>
 <meta charset="UTF-8">
-<meta name="covo-version" content="v64 · 2026-11-29">
+<meta name="covo-version" content="v65 · 2026-11-29">
 <style id="covo-boot">body{visibility:hidden!important}html{background:#f4f6fb}html.covo-boot-dark{background:#0b1220}</style>
 <script>
 /* Ouverture sans « page compactée » : rien n'est affiché tant que la page n'a pas tous ses styles
@@ -5430,13 +5453,13 @@ window.cpMaybeShowInstallBanner = function(){
 
 <script>
 /* 📦 Version de l'application (ajoutée automatiquement à chaque mise à jour de la suite COVO)
-   • petite mention « v64 » en bas à gauche ; un clic affiche les détails
+   • petite mention « v65 » en bas à gauche ; un clic affiche les détails
    • la version utilisée sur cet appareil est notée (covo_app_versions) pour le rapport de COVO Pro
    • COVO Pro : rapport « 📦 Versions de la suite » (version en ligne de chaque satellite, nouveautés, mises à jour à faire) */
 (function () {
     'use strict';
     if (window.COVO_VERSION) return;
-    var ME = { app: 'clotures', name: 'Clôtures Pro', v: '64', date: '2026-11-29', maj: 'MAJ-64' };
+    var ME = { app: 'clotures', name: 'Clôtures Pro', v: '65', date: '2026-11-29', maj: 'MAJ-65' };
     window.COVO_VERSION = ME;
     var MAN = {};            // copie du manifeste au moment de la mise à jour (sert hors ligne)
     var URL_MAN = '../versions.json';
