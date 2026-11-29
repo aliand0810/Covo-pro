@@ -541,7 +541,7 @@ return tinf_uncompress;
 })();
 </script>
 <meta charset="UTF-8">
-<meta name="covo-version" content="v55 · 2026-11-28">
+<meta name="covo-version" content="v57 · 2026-11-29">
 <style id="covo-boot">body{visibility:hidden!important}html{background:#f4f6fb}html.covo-boot-dark{background:#0b1220}</style>
 <script>
 /* Ouverture sans « page compactée » : rien n'est affiché tant que la page n'a pas tous ses styles
@@ -7043,7 +7043,19 @@ body.cxui-split .cxui-cart-head { display:flex; }
 .cxui-seg button { border:none; background:var(--bg-card); color:var(--text-muted); padding:8px 10px; font-weight:800; cursor:pointer; font-size:.82rem; }
 .cxui-seg button.on { background:#059669; color:#fff; }
 #cxui-sort { min-width:130px; flex:0 0 auto; font-weight:700; }
-.cxui-chips { display:flex; gap:6px; overflow-x:auto; padding:2px 0 10px; margin-bottom:4px; scrollbar-width:thin; }
+.cxui-chips { display:flex; gap:10px; align-items:center; padding:2px 0 10px; margin-bottom:4px; flex-wrap:wrap; }
+.cxui-quick { display:flex; gap:6px; flex:none; align-items:center; flex-wrap:wrap; }
+.cxui-quick .cxui-chip { padding:8px 14px; font-size:.8rem; }
+.cxui-quick .cxui-chip[data-s="fav"].on { background:#f59e0b; border-color:#f59e0b; }
+.cxui-quick .cxui-chip[data-s="top"].on { background:#ef4444; border-color:#ef4444; }
+.cxui-quick .cxui-chip[data-s="low"].on { background:#d97706; border-color:#d97706; }
+.cxui-cats { display:flex; gap:6px; overflow-x:auto; flex:1 1 260px; min-width:0; scrollbar-width:thin; padding:2px 0 4px; }
+.cxui-hide { display:inline-flex; align-items:center; gap:7px; }
+.cxui-hide .sw { width:30px; height:17px; border-radius:9px; background:#cbd5e1; position:relative; transition:.15s; flex:none; }
+.cxui-hide .sw::after { content:''; position:absolute; top:2px; left:2px; width:13px; height:13px; border-radius:50%; background:#fff; transition:.15s; }
+.cxui-hide.on { background:#334155 !important; border-color:#334155 !important; color:#fff; }
+.cxui-hide.on .sw { background:#22c55e; } .cxui-hide.on .sw::after { left:15px; }
+@media (max-width:700px) { .cxui-quick { border-right:none; padding-right:0; flex-wrap:wrap; } .cxui-cats { flex-basis:100%; } }
 .cxui-chip { flex:0 0 auto; border:1.5px solid var(--border-color); background:var(--bg-card); color:var(--text-main); border-radius:20px; padding:6px 12px; font-weight:800; font-size:.76rem; cursor:pointer; white-space:nowrap; transition:all .12s; }
 .cxui-chip:hover { border-color:#059669; }
 .cxui-chip.on { background:#059669; border-color:#059669; color:#fff; }
@@ -7328,22 +7340,28 @@ body.dark-mode .cxui-kpi.main .v { color:#34d399; }
         var nFav = base.filter(function (p) { return f.indexOf(String(p.id)) !== -1; }).length;
         var nLow = base.filter(function (p) { var s = +p.stock || 0; return s > 0 && s <= (p.unitType === 'kg' ? 0.5 : 5); }).length;
         var nTop = Math.min(20, base.filter(function (p) { return sm[String(p.id)] > 0; }).length);
-        var h = '<button class="cxui-chip' + (!cat && !spec ? ' on' : '') + '" data-c="">Tout<span class="n">' + base.length + '</span></button>'
+        var old = box.querySelector('.cxui-cats'), sl = old ? old.scrollLeft : 0;
+        var nOut = (window._cxOutAll || []).length;
+        var h = '<div class="cxui-quick"><button class="cxui-chip' + (!cat && !spec ? ' on' : '') + '" data-c="">Tout<span class="n">' + base.length + '</span></button>'
             + '<button class="cxui-chip' + (spec === 'fav' ? ' on' : '') + '" data-s="fav">⭐ Favoris<span class="n">' + nFav + '</span></button>'
             + '<button class="cxui-chip' + (spec === 'top' ? ' on' : '') + '" data-s="top">🔥 Top ventes<span class="n">' + nTop + '</span></button>'
-            + '<button class="cxui-chip' + (spec === 'low' ? ' on' : '') + '" data-s="low">⚠️ Stock bas<span class="n">' + nLow + '</span></button>';
+            + '<button class="cxui-chip' + (spec === 'low' ? ' on' : '') + '" data-s="low">⚠️ Stock bas<span class="n">' + nLow + '</span></button>'
+            + '<button class="cxui-chip cxui-hide' + (ui.hideOut ? ' on' : '') + '" data-h="1" title="Masquer / afficher les articles en rupture de stock"><span class="sw"></span>' + (ui.hideOut ? 'Ruptures masquées' : 'Masquer ruptures') + '<span class="n">' + nOut + '</span></button></div><div class="cxui-cats">';
         Object.keys(counts).sort(function (a, b) { return a.localeCompare(b, 'fr'); }).forEach(function (c) {
             var v = c === '—' ? '' : c;
             if (!v) return;
             h += '<button class="cxui-chip' + (cat === v ? ' on' : '') + '" data-c="' + esc(v) + '">' + esc(v) + '<span class="n">' + counts[c] + '</span></button>';
         });
-        box.innerHTML = h;
+        box.innerHTML = h + '</div>';
+        var nc = box.querySelector('.cxui-cats'); if (nc && sl) nc.scrollLeft = sl;
     }
     function renderProducts() {
         var grid = $('cx-products-grid'); if (!grid) return;
         var q = (($('cx-search') || {}).value || '').trim().toLowerCase();
         var sel = $('cx-cat-filter'), cat = sel ? sel.value : '';
         var all = P().filter(function (p) { return p.active !== false; });
+        window._cxOutAll = all.filter(function (p) { return (+p.stock || 0) <= 0; });
+        if (ui.hideOut) all = all.filter(function (p) { return (+p.stock || 0) > 0; });
         renderChips(all);
         var sm = salesMap(), f = favs();
         var list = all.filter(function (p) {
@@ -7370,7 +7388,7 @@ body.dark-mode .cxui-kpi.main .v { color:#34d399; }
         if (spec === 'top') list = list.slice(0, 20);
         grid.classList.toggle('cxui-list', ui.view === 'list');
         var cnt = $('cxui-count');
-        if (cnt) cnt.textContent = list.length + ' produit' + (list.length > 1 ? 's' : '') + (q ? ' pour « ' + q + ' »' : '');
+        if (cnt) cnt.textContent = list.length + ' produit' + (list.length > 1 ? 's' : '') + (q ? ' pour « ' + q + ' »' : '') + (ui.hideOut && window._cxOutAll && window._cxOutAll.length ? ' · ' + window._cxOutAll.length + ' en rupture masqué' + (window._cxOutAll.length > 1 ? 's' : '') : '');
         if (!list.length) { grid.innerHTML = '<div class="cx-empty" style="grid-column:1/-1;">Aucun produit trouvé.</div>'; return; }
         var Pall = P();
         grid.innerHTML = list.map(function (p) {
@@ -7419,6 +7437,7 @@ body.dark-mode .cxui-kpi.main .v { color:#34d399; }
         chips.addEventListener('click', function (e) {
             var b = e.target.closest('.cxui-chip'); if (!b) return;
             var sel = $('cx-cat-filter');
+            if (b.hasAttribute('data-h')) { ui.hideOut = !ui.hideOut; saveUI(); toast(ui.hideOut ? '🙈 Articles en rupture masqués' : '👁️ Articles en rupture affichés', 'info'); window.cxRenderProducts(); return; }
             if (b.hasAttribute('data-s')) { var s = b.getAttribute('data-s'); spec = spec === s ? '' : s; if (sel) sel.value = ''; }
             else { spec = ''; if (sel) { var v = b.getAttribute('data-c'); if (v && !Array.prototype.some.call(sel.options, function (o) { return o.value === v; })) { var o = document.createElement('option'); o.value = v; o.textContent = v; sel.appendChild(o); } sel.value = v; } }
             window.cxRenderProducts();
@@ -10234,13 +10253,13 @@ body.dark-mode .cxui-kpi.main .v { color:#34d399; }
 
 <script>
 /* 📦 Version de l'application (ajoutée automatiquement à chaque mise à jour de la suite COVO)
-   • petite mention « v55 » en bas à gauche ; un clic affiche les détails
+   • petite mention « v57 » en bas à gauche ; un clic affiche les détails
    • la version utilisée sur cet appareil est notée (covo_app_versions) pour le rapport de COVO Pro
    • COVO Pro : rapport « 📦 Versions de la suite » (version en ligne de chaque satellite, nouveautés, mises à jour à faire) */
 (function () {
     'use strict';
     if (window.COVO_VERSION) return;
-    var ME = { app: 'caisse', name: 'Caisse Pro', v: '55', date: '2026-11-28', maj: 'MAJ-56' };
+    var ME = { app: 'caisse', name: 'Caisse Pro', v: '57', date: '2026-11-29', maj: 'MAJ-57' };
     window.COVO_VERSION = ME;
     var MAN = {};            // copie du manifeste au moment de la mise à jour (sert hors ligne)
     var URL_MAN = '../versions.json';
