@@ -721,7 +721,7 @@ return tinf_uncompress;
 })();
 </script>
 <meta charset="UTF-8">
-<meta name="covo-version" content="v66 · 2026-11-29">
+<meta name="covo-version" content="v67 · 2026-11-29">
 <style id="covo-boot">body{visibility:hidden!important}html{background:#f4f6fb}html.covo-boot-dark{background:#0b1220}</style>
 <script>
 /* Ouverture sans « page compactée » : rien n'est affiché tant que la page n'a pas tous ses styles
@@ -10270,15 +10270,116 @@ body.dark-mode .cxui-kpi.main .v { color:#34d399; }
     }
 
     /* ---------- aiguillage des phrases ---------- */
+    /* ── Aide à la validation de l'encaissement (MAJ-67) ─────────────────────────────
+       « Valide la vente », « Peux-tu valider mon panier ? », « Je n'arrive pas à encaisser », « Le client m'a donné 10 € »…
+       1) explique la marche à suivre, 2) contrôle panier + paiement, 3) valide, affiche le ticket et annonce la monnaie.
+       Panier vide ou montant insuffisant → refus clair avec ce qu'il manque. */
+    var pay = { pending: 0 };
+    var MONEYW = { un: 1, une: 1, deux: 2, trois: 3, quatre: 4, cinq: 5, six: 6, sept: 7, huit: 8, neuf: 9, dix: 10, onze: 11, douze: 12, quinze: 15, vingt: 20, trente: 30, quarante: 40, cinquante: 50, cent: 100 };
+    function amountIn(text, n) {
+        var t = String(text || '').toLowerCase().replace(/\s+/g, ' '), m = t.match(/(\d+(?:[.,]\d{1,2})?)\s*(?:€|euros?|eur\b|e\b)?(?:\s*(?:et\s*)?(\d{1,2})\s*(?:centimes?|cts?))?/);
+        if (m && !/(\d+)\s*(x|fois|kg|g|l|cl|ml|ans?|h|heures?|min|minutes?)\b/.test(t.slice(m.index, m.index + m[0].length + 4))) { var v = parseFloat(m[1].replace(',', '.')); if (m[2]) v += parseFloat(m[2]) / 100; if (v > 0) return Math.round(v * 100) / 100; }
+        var w = (n || '').match(/\b(un|une|deux|trois|quatre|cinq|six|sept|huit|neuf|dix|onze|douze|quinze|vingt|trente|quarante|cinquante|cent)\s+(euros?|balles)\b/) || (n || '').match(/billet de (cinq|dix|vingt|cinquante|cent)\b/);
+        return w ? MONEYW[w[1]] : null;
+    }
+    function fv(id) { var e = $(id); return e ? (parseFloat(String(e.value || '').replace(',', '.')) || 0) : 0; }
+    function setField(id, v) { var e = $(id); if (!e) return; e.value = (Math.round(v * 100) / 100).toFixed(2); ['input', 'keyup', 'change'].forEach(function (k) { try { e.dispatchEvent(new Event(k, { bubbles: true })); } catch (x) {} }); }
+    function payState() {
+        var c = cartArr();
+        if (IS_CX) {
+            var t = 0; try { t = cxCartTotal(); } catch (e) { t = cartTotal(); }
+            var mth = 'cash'; try { mth = cxPayMethod; } catch (e) {}
+            return { due: Math.round(t * 100) / 100, method: mth, cash: fv('cx-amount-received'), mcb: fv('cx-mixed-cb'), mcash: fv('cx-mixed-cash'), lines: c.length };
+        }
+        var tot = c.reduce(function (s, l) { try { return s + (typeof _cartLineTotal === 'function' ? _cartLineTotal(l) : (+l.price || 0) * (+l.quantity || 0)); } catch (e) { return s; } }, 0);
+        var disc = (window._ltyRed && window._ltyRed.euros > 0) ? Math.min(window._ltyRed.euros, tot) : 0;
+        var sel = $('payment-method');
+        return { due: Math.round((tot - disc) * 100) / 100, method: sel ? sel.value : 'cash', cash: fv('amount-received'), mcb: fv('mixed-cb'), mcash: fv('mixed-cash') + fv('mixed-ticket'), lines: c.length };
+    }
+    function setMethod(m) {
+        try {
+            if (IS_CX) { if (typeof cxSelectPayMethod === 'function') cxSelectPayMethod(m); return; }
+            var sel = $('payment-method'); if (!sel || sel.value === m) return; sel.value = m; sel.dispatchEvent(new Event('change', { bubbles: true })); if (typeof togglePaymentInputs === 'function') togglePaymentInputs();
+        } catch (e) {}
+    }
+    function salesN() { try { if (!IS_CX && typeof salesHistory !== 'undefined') return salesHistory.length; } catch (e) {} try { return (JSON.parse(localStorage.getItem('covo_sales_history') || '[]') || []).length; } catch (e) { return 0; } }
+    var MLAB = { cash: 'Espèces', cb: 'Carte bancaire', mixed: 'Mixte', ticket: 'Ticket restaurant', credit: 'Crédit', echel: 'Paiement échelonné' };
+    function explainPay(full) {
+        var st = payState(), m = st.method;
+        var how = m === 'cb' ? 'choisissez « Carte bancaire », encaissez sur le terminal, puis touchez « Valider la vente ».'
+            : m === 'mixed' ? 'choisissez « Mixte », saisissez la part carte et la part espèces, puis touchez « Valider la vente ».'
+            : m === 'ticket' ? 'choisissez « Ticket restaurant », puis touchez « Valider la vente ».'
+            : (m === 'credit' || m === 'echel') ? 'choisissez « ' + MLAB[m] + ' », sélectionnez le client fidélité, puis touchez « Valider la vente ».'
+            : 'choisissez le mode « Espèces », saisissez le montant remis par le client, puis touchez « Valider la vente » : la monnaie à rendre s’affiche.';
+        bot('📘 Pour valider vous-même la prochaine fois : ' + (IS_CX ? 'dans le panier, ' : 'ouvrez le panier 🛒, ') + how, !!full);
+    }
+    function finishCheck(before, st, received, tries) {
+        tries = tries || 0;
+        if (salesN() > before) {
+            var ch = Math.max(0, Math.round((received - st.due) * 100) / 100);
+            var txt = st.method === 'cash' || (st.method === 'mixed' && st.mcash > 0)
+                ? '✅ C’est validé. Le client vous a donné ' + eur(received) + ' pour un total de ' + eur(st.due) + (ch > 0 ? ', vous devez donc lui rendre ' + eur(ch) + '.' : ' : le compte est juste, aucune monnaie à rendre.')
+                : '✅ C’est validé : ' + eur(st.due) + ' en ' + (MLAB[st.method] || st.method).toLowerCase() + '. Aucune monnaie à rendre.';
+            bot(txt + ' Le ticket est affiché à l’écran.', true);
+            try { if (VA().toast) VA().toast(txt); } catch (e) {}
+            return;
+        }
+        var waiting = document.querySelector('.ss-ov, #oos-ov, #lty-owner-modal[style*="flex"], #cost-price-confirm-modal[style*="flex"], [id*="sumup"][style*="flex"], .su-ov, #cx-su-ov');
+        if (waiting && tries < 180) { if (tries === 2) bot('⏳ Une confirmation est demandée à l’écran (ou le paiement attend sur le terminal) : répondez-y, j’annoncerai la monnaie ensuite.', true); return setTimeout(function () { finishCheck(before, st, received, tries + 1); }, 500); }
+        if (tries < 4) return setTimeout(function () { finishCheck(before, st, received, tries + 1); }, 400);
+        bot('❌ La vente n’a pas été validée : regardez le message affiché à l’écran (client à sélectionner, plafond, stock…).', true);
+    }
+    function assistValidate(given, explain) {
+        var c = cartArr();
+        if (!c.length) { bot('🛒 Je ne peux pas valider : le panier est vide. Ajoutez d’abord des articles (par exemple « ajoute 2 cocas »), puis redemandez-moi de valider.', true); return; }
+        openCart();
+        if (given != null) { var st0 = payState(); if (st0.method !== 'cash' && st0.method !== 'mixed') setMethod('cash'); if (payState().method === 'mixed') setField(IS_CX ? 'cx-mixed-cash' : 'mixed-cash', given); else setField(IS_CX ? 'cx-amount-received' : 'amount-received', given); }
+        var st = payState();
+        if (explain) explainPay(false);
+        var received = st.due;
+        if (st.method === 'cash') {
+            received = st.cash;
+            if (!(received > 0)) {
+                pay.pending = Date.now();
+                bot('💶 Total à encaisser : ' + eur(st.due) + '. Combien le client vous a-t-il donné ?', true);
+                var opts = [st.due], steps = [5, 10, 20, 50, 100];
+                steps.forEach(function (sv) { var v = Math.ceil(st.due / sv) * sv; if (v > st.due + 0.001 && opts.indexOf(v) < 0 && opts.length < 5) opts.push(v); });
+                chips(opts.map(function (v) { return { label: (v === st.due ? 'Compte juste ' : '') + eur(v), v: v }; }), function (x) { pay.pending = 0; assistValidate(x.v, false); });
+                return;
+            }
+            if (received < st.due - 0.001) {
+                var miss = Math.round((st.due - received) * 100) / 100;
+                bot('❌ Je ne valide pas : le client a donné ' + eur(received) + ' pour un total de ' + eur(st.due) + '. Il manque ' + eur(miss) + '. Demandez ' + eur(miss) + ' de plus, ou passez en « Mixte » pour compléter par carte.', true);
+                pay.pending = Date.now(); return;
+            }
+        } else if (st.method === 'mixed') {
+            received = st.mcb + st.mcash;
+            if (received < st.due - 0.001) { var miss2 = Math.round((st.due - received) * 100) / 100; bot('❌ Je ne valide pas : carte ' + eur(st.mcb) + ' + espèces ' + eur(st.mcash) + ' = ' + eur(received) + ' pour un total de ' + eur(st.due) + '. Il manque ' + eur(miss2) + '.', true); return; }
+        }
+        var before = salesN();
+        try { if (IS_CX) cxValidateSale(); else validateSale(); } catch (e) { bot('❌ La validation a échoué : ' + e.message, true); return; }
+        setTimeout(function () { finishCheck(before, st, received, 0); }, 350);
+    }
     function handle(text, n) {
         n = n || norm(text);
         var m;
+        // ── Aide à la validation de l'encaissement (MAJ-67) ──
+        var given = amountIn(text, n);
+        var onlyAmount = /^(le client |il |elle )?(m a |me |a )?(donne|remis|paye|recu|j ai recu|avec|un billet de|billet de|c est|ca fait)?\s*(un |une |deux |trois |quatre |cinq |six |sept |huit |neuf |dix |onze |douze |quinze |vingt |trente |quarante |cinquante |cent |\d+ ?)+(euros?|e|balles|eur)?( et \d+( centimes?)?)?$/.test(n);
+        if (pay.pending && Date.now() - pay.pending < 90000 && given != null && onlyAmount && cartArr().length) { pay.pending = 0; assistValidate(given, false); return true; }
+        if (/(valide|valider|validez|validation|encaisse|encaisser|encaissement|finalise|finaliser|termine|terminer|conclus|conclure)\b.*\b(vente|panier|commande|achat|ticket|paiement|client)\b/.test(n)
+            || /\b(peux tu|pourrais tu|tu peux|tu pourrais)\s+(me\s+)?(valider|encaisser|finaliser)/.test(n)
+            || /(je n arrive pas|j arrive pas|je ne peux pas|je n y arrive pas|impossible d|aide moi a|aide moi pour)\s*(a |d |l )?(valider|encaisser|finaliser|faire payer)/.test(n)
+            || /^(valide|valider|encaisse|encaisser|valide la|encaisse le)( stp| svp| s il te plait| maintenant)?$/.test(n)
+            || (given != null && /(euro|€|billet|balles)/.test(String(text).toLowerCase() + ' ' + n) && /(client|donne|donnee|remis|recu|paye|billet)/.test(n) && !/\bpour \d/.test(n) && cartArr().length)) {
+            assistValidate(given, true); return true;
+        }
         // Aide : liste complète
         if (n.split(' ').length <= 6 && /(que sais tu faire|tu sais faire quoi|que peux tu faire|commandes vocales|liste des commandes|aide moi|aide vocale|qu est ce que tu sais)/.test(n)) {
             bot('Je peux vous guider pas à pas (« comment encaisser une vente ? ») et aussi AGIR et RÉPONDRE :', false);
-            var ex = [['🔎 Chercher', 'cherche coca'], ['➕ Panier', 'ajoute 2 coca au panier'], ['🧮 Monnaie', 'le client donne 50 pour 37,40'], ['📊 Ventes', 'ventes aujourd’hui'], ['⛔ Ruptures', 'produits en rupture'], ['⏳ DLC', 'dlc proche'], ['🏆 Top', 'meilleures ventes du mois'], ['📝 Note', 'note : rappeler le fournisseur'], ['💳 Dettes', 'dettes clients'], ['👤 Client', 'combien doit Marie'], ['🛍️ Vendus', 'combien de coca vendus aujourd’hui'], ['💹 Marge', 'marge du mois'], ['🧾 Dernière', 'dernière vente'], ['➖ Retirer', 'retire coca du panier'], ['⏰ Rappel', 'rappelle-moi dans 10 minutes de vérifier le four']];
+            var ex = [['✅ Encaisser', 'valide la vente'], ['🔎 Chercher', 'cherche coca'], ['➕ Panier', 'ajoute 2 coca au panier'], ['🧮 Monnaie', 'le client donne 50 pour 37,40'], ['📊 Ventes', 'ventes aujourd’hui'], ['⛔ Ruptures', 'produits en rupture'], ['⏳ DLC', 'dlc proche'], ['🏆 Top', 'meilleures ventes du mois'], ['📝 Note', 'note : rappeler le fournisseur'], ['💳 Dettes', 'dettes clients'], ['👤 Client', 'combien doit Marie'], ['🛍️ Vendus', 'combien de coca vendus aujourd’hui'], ['💹 Marge', 'marge du mois'], ['🧾 Dernière', 'dernière vente'], ['➖ Retirer', 'retire coca du panier'], ['⏰ Rappel', 'rappelle-moi dans 10 minutes de vérifier le four']];
             chips(ex.map(function (e) { return { label: e[0] + ' : « ' + e[1] + ' »', q: e[1] }; }), function (x) { ask(x.q); });
-            bot('Touchez un exemple pour l’essayer. Je ne valide jamais une vente à votre place.', true); return true;
+            bot('Touchez un exemple pour l’essayer. Pour encaisser, dites « valide la vente » : je vérifie le paiement, je valide et j’annonce la monnaie à rendre.', true); return true;
         }
         // Rendu de monnaie
         if ((m = n.match(/(?:client|il|elle|me)\s+(?:donne|a donne|paie|paye|me donne)\s+(\d+(?:\.\d+)?)(?:\s*(?:euros?|€))?\s*(?:pour|sur|et|le total est|total)?\s*(\d+(?:\.\d+)?)?/)) || (m = n.match(/(?:rends?|rendre|monnaie)\b.*?\b(?:sur|de|pour)\s+(\d+(?:\.\d+)?)/))) {
@@ -10318,9 +10419,6 @@ body.dark-mode .cxui-kpi.main .v { color:#34d399; }
             if (!cartArr().length) { bot('Le panier est déjà vide.'); return true; }
             bot('Vider le panier (' + plural(cartArr().length, 'ligne', 'lignes') + ', ' + eur(cartTotal()) + ') ? Cette action est immédiate.', true);
             chips([{ label: '🗑️ Oui, vider', y: 1 }, { label: 'Non, garder', y: 0 }], function (x) { if (x.y) clearCartNow(); else bot('D’accord, je garde le panier.', true); }); return true;
-        }
-        if (/^(valide|valider|encaisse|encaisser|finalise|termine)\s+(la |cette )?(vente|commande|panier)$/.test(n)) {
-            openCart(); bot('Par sécurité je ne valide pas à votre place : le panier est ouvert (' + eur(cartTotal()) + '). Choisissez le mode de paiement puis touchez « Valider la vente ».', true); return true;
         }
         // Recherche
         if ((m = n.match(/^(?:cherche|recherche|rechercher|chercher|trouve|trouver|filtre|filtrer)\s+(?:moi\s+)?(?:les |le |la |l |des |un |une )?(?:produits? |articles? )?(.+)$/)) || (m = n.match(/^(?:montre|affiche)\s+(?:moi\s+)?(?:les |le |la |l )?(?:produits? |articles? )(.+)$/))) {
@@ -10609,13 +10707,13 @@ body.dark-mode .cxui-kpi.main .v { color:#34d399; }
 
 <script>
 /* 📦 Version de l'application (ajoutée automatiquement à chaque mise à jour de la suite COVO)
-   • petite mention « v66 » en bas à gauche ; un clic affiche les détails
+   • petite mention « v67 » en bas à gauche ; un clic affiche les détails
    • la version utilisée sur cet appareil est notée (covo_app_versions) pour le rapport de COVO Pro
    • COVO Pro : rapport « 📦 Versions de la suite » (version en ligne de chaque satellite, nouveautés, mises à jour à faire) */
 (function () {
     'use strict';
     if (window.COVO_VERSION) return;
-    var ME = { app: 'caisse', name: 'Caisse Pro', v: '66', date: '2026-11-29', maj: 'MAJ-66' };
+    var ME = { app: 'caisse', name: 'Caisse Pro', v: '67', date: '2026-11-29', maj: 'MAJ-67' };
     window.COVO_VERSION = ME;
     var MAN = {};            // copie du manifeste au moment de la mise à jour (sert hors ligne)
     var URL_MAN = '../versions.json';
