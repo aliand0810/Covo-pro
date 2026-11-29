@@ -721,7 +721,7 @@ return tinf_uncompress;
 })();
 </script>
 <meta charset="UTF-8">
-<meta name="covo-version" content="v67 · 2026-11-29">
+<meta name="covo-version" content="v69 · 2026-11-29">
 <style id="covo-boot">body{visibility:hidden!important}html{background:#f4f6fb}html.covo-boot-dark{background:#0b1220}</style>
 <script>
 /* Ouverture sans « page compactée » : rien n'est affiché tant que la page n'a pas tous ses styles
@@ -6821,7 +6821,8 @@ function cxResvRefreshUi() {
         if (!$('cv-panel')) openPanel();
         me(text);
         var n = norm(text);
-        if (/^(stop|arrete|arreter|annule|annuler|termine|c est bon merci|fin)\b/.test(n)) { if (S.g) endGuide(); else bot('D’accord.', true); return; }
+        if (/^(stop|arrete|arreter|annule|annuler|termine|c est bon merci|fin)( (le |la |ce |cette )?(guidage|guide|demarche|tout|ca|s il te plait|stp|svp))?$/.test(n)) {   // MAJ-69 : « annule le dernier ticket », « termine la vente » ne sont plus pris pour « stop »
+            if (S.g) endGuide(); else bot('D’accord.', true); return; }
         if (S.g && /^(suivant|suivante|ensuite|apres|c est fait|ok|okay|d accord|continue|continuer|vas y|go|fait|oui)\b/.test(n)) { next(); return; }
         if (S.g && /^(precedent|precedente|retour|reviens)\b/.test(n)) { prev(); return; }
         if (S.g && /^(repete|repeter|redis|encore|pardon|quoi)\b/.test(n)) { sayStep(); return; }
@@ -10320,14 +10321,107 @@ body.dark-mode .cxui-kpi.main .v { color:#34d399; }
             var txt = st.method === 'cash' || (st.method === 'mixed' && st.mcash > 0)
                 ? '✅ C’est validé. Le client vous a donné ' + eur(received) + ' pour un total de ' + eur(st.due) + (ch > 0 ? ', vous devez donc lui rendre ' + eur(ch) + '.' : ' : le compte est juste, aucune monnaie à rendre.')
                 : '✅ C’est validé : ' + eur(st.due) + ' en ' + (MLAB[st.method] || st.method).toLowerCase() + '. Aucune monnaie à rendre.';
-            bot(txt + ' Le ticket est affiché à l’écran.', true);
-            try { if (VA().toast) VA().toast(txt); } catch (e) {}
+            var shown = showTicket(st.method === 'cash' || (st.method === 'mixed' && st.mcash > 0) ? [ch > 0 ? '💶 À rendre : ' + eur(ch) : '✅ Compte juste', 'reçu ' + eur(received) + ' pour ' + eur(st.due)] : ['✅ Payé ' + eur(st.due), (MLAB[st.method] || st.method)]);
+            bot(txt + (shown ? ' Le ticket est affiché à l’écran.' : ''), true);
+            chips([{ label: '🧾 Revoir le ticket', k: 't' }, { label: '🖨️ Imprimer le ticket', k: 'p' }], function (x) { if (x.k === 'p') { try { if (IS_CX) cxPrintReceipt(); else { showTicket(); printReceipt(); } } catch (e) {} } else if (!showTicket()) bot('Je ne retrouve pas le dernier ticket.', true); });
             return;
         }
         var waiting = document.querySelector('.ss-ov, #oos-ov, #lty-owner-modal[style*="flex"], #cost-price-confirm-modal[style*="flex"], [id*="sumup"][style*="flex"], .su-ov, #cx-su-ov');
         if (waiting && tries < 180) { if (tries === 2) bot('⏳ Une confirmation est demandée à l’écran (ou le paiement attend sur le terminal) : répondez-y, j’annoncerai la monnaie ensuite.', true); return setTimeout(function () { finishCheck(before, st, received, tries + 1); }, 500); }
         if (tries < 4) return setTimeout(function () { finishCheck(before, st, received, tries + 1); }, 400);
         bot('❌ La vente n’a pas été validée : regardez le message affiché à l’écran (client à sélectionner, plafond, stock…).', true);
+    }
+    // Ticket de la dernière vente : affiché AU PREMIER PLAN (au-dessus de l'assistant) ; l'assistant se replie
+    // le temps du ticket puis revient (avant : le ticket s'ouvrait derrière la fenêtre de l'assistant).
+    function lastSale() {
+        try { if (!IS_CX && typeof salesHistory !== 'undefined' && salesHistory.length) return salesHistory[salesHistory.length - 1]; } catch (e) {}
+        try { var h = JSON.parse(localStorage.getItem('covo_sales_history') || '[]'); return h[h.length - 1] || null; } catch (e) { return null; }
+    }
+    function showTicket(note, sale) {
+        var id = IS_CX ? 'cx-receipt-modal' : 'receipt-modal', m = $(id);
+        try {
+            if (sale || !m || getComputedStyle(m).display === 'none') { var sl = sale || lastSale(); if (!sl) return false; if (IS_CX) cxShowReceipt(sl); else showReceipt(sl); m = $(id); }
+        } catch (e) { return false; }
+        if (!m || getComputedStyle(m).display === 'none') return false;
+        m.style.zIndex = '2147482600';
+        var pan = $('cv-panel'), hid = false;
+        if (pan && pan.style.display !== 'none') { pan.style.display = 'none'; hid = true; }
+        if (!m._cvTk) {
+            m._cvTk = true;
+            new MutationObserver(function () {
+                if (getComputedStyle(m).display === 'none') {
+                    m.style.zIndex = ''; var nt = $('cv-tk-note'); if (nt) nt.remove();
+                    var p2 = $('cv-panel'); if (p2 && p2._cvHidByTk) { p2.style.display = ''; p2._cvHidByTk = false; }
+                }
+            }).observe(m, { attributes: true, attributeFilter: ['style', 'class'] });
+        }
+        if (hid) pan._cvHidByTk = true;
+        var old = $('cv-tk-note'); if (old) old.remove();
+        if (note) {
+            var b = document.createElement('div'); b.id = 'cv-tk-note'; b.setAttribute('role', 'status');
+            b.style.cssText = 'position:fixed;bottom:max(14px,env(safe-area-inset-bottom));left:50%;transform:translateX(-50%);z-index:2147482700;background:linear-gradient(135deg,#10b981,#047857);color:#fff;font-family:system-ui,-apple-system,"Segoe UI",sans-serif;padding:10px 22px;border-radius:18px;box-shadow:0 12px 30px rgba(4,120,87,.45);max-width:calc(100vw - 24px);text-align:center;pointer-events:none;white-space:nowrap';
+            var n0 = Array.isArray(note) ? note : [note, ''];
+            b.innerHTML = '<div style="font-weight:900;font-size:clamp(1.15rem,4.6vw,1.5rem);line-height:1.15">' + String(n0[0]).replace(/[<>&]/g, '') + '</div>' + (n0[1] ? '<div style="font-weight:700;font-size:.8rem;opacity:.9;margin-top:2px">' + String(n0[1]).replace(/[<>&]/g, '') + '</div>' : '');
+            b.style.transition = 'opacity .6s ease'; document.body.appendChild(b);
+            setTimeout(function () { b.style.opacity = '0'; setTimeout(function () { if (b.parentNode) b.remove(); }, 700); }, 7000);
+        }
+        return true;
+    }
+    /* ── Tickets de caisse (MAJ-69) : afficher / imprimer / lister / retrouver ── */
+    function allSales() { var L = sales().filter(function (x) { return x && x.date && x.type !== 'retour_article'; }); return L.sort(function (a, b) { return new Date(b.date) - new Date(a.date); }); }
+    function hm(d) { d = new Date(d); return ('0' + d.getHours()).slice(-2) + ' h ' + ('0' + d.getMinutes()).slice(-2); }
+    function tnum(s) { return s.ticketNum != null ? 'n° ' + s.ticketNum : '#' + String(s.id).slice(-6); }
+    function payLab(s) { return ({ cash: 'espèces', especes: 'espèces', carte: 'carte', cb: 'carte', mixed: 'mixte', ticket: 'ticket resto', credit: 'crédit', echel: 'échelonné', points: 'points' })[s.method] || s.method || ''; }
+    function ticketLine(s) { return '🧾 ' + tnum(s) + ' · ' + (new Date(s.date).toDateString() === new Date().toDateString() ? 'aujourd’hui' : new Date(s.date).toLocaleDateString('fr-FR')) + ' à ' + hm(s.date) + ' · ' + eur(s.total) + ' · ' + payLab(s) + (s.cancelled ? ' · ANNULÉ' : ''); }
+    function openTicket(s, say) {
+        if (!s) { bot('Aucun ticket trouvé.', true); return false; }
+        var ok = showTicket(null, s);
+        bot(ticketLine(s) + ' — ' + (s.items || []).slice(0, 4).map(function (l) { return num(l.quantity) + (l.unitType === 'kg' ? ' kg ' : ' × ') + String(l.name || '').replace(/\s*[🏷️🌙]+/gu, ''); }).join(', ') + ((s.items || []).length > 4 ? '…' : '') + (ok ? '. Le ticket est affiché.' : '.'), say !== false);
+        var L = allSales(), i = L.indexOf(s);
+        chips([{ label: '⬅️ Ticket précédent', k: 'prev' }, { label: '🖨️ Imprimer', k: 'print' }, { label: '📋 Tickets du jour', k: 'day' }, { label: '📍 Où sont les tickets ?', k: 'where' }], function (x) {
+            if (x.k === 'prev') openTicket(L[i + 1], true); else if (x.k === 'print') { showTicket(null, s); try { if (IS_CX) cxPrintReceipt(); else printReceipt(); } catch (e) {} } else if (x.k === 'day') listTickets('aujourd hui'); else whereTickets();
+        });
+        return ok;
+    }
+    function listTickets(n) {
+        var p = period(n || 'aujourd hui'), L = allSales().filter(function (s) { var d = new Date(s.date); return d >= p.a && d < p.b; });
+        if (!L.length) { bot('📋 ' + p.lab + ' : aucun ticket.', true); return; }
+        var tot = L.filter(function (s) { return !s.cancelled; }).reduce(function (a, s) { return a + (+s.total || 0); }, 0);
+        bot('📋 ' + p.lab + ' : ' + plural(L.length, 'ticket', 'tickets') + ' pour ' + eur(tot) + '. Touchez un ticket pour l’afficher :', true);
+        chips(L.slice(0, 8).map(function (s) { return { label: tnum(s) + ' · ' + hm(s.date) + ' · ' + eur(s.total), s: s }; }), function (x) { openTicket(x.s, true); });
+    }
+    function whereTickets() {
+        if (IS_CX) bot('📍 Tous les tickets sont dans l’onglet « 🧾 Historique » de Caisse Pro (en haut, à côté de « Vente ») : filtrez par période, touchez un ticket pour l’afficher ou le réimprimer. Vous pouvez aussi me dire « affiche le dernier ticket » ou « tickets d’aujourd’hui ».', true);
+        else bot('📍 Les tickets sont dans « Statistiques » → « Historique des ventes » (en bas de l’onglet) : filtrez par période, vendeur ou article, touchez un ticket pour l’afficher, le réimprimer ou l’annuler (administrateur). Vous pouvez aussi me dire « affiche le dernier ticket » ou « tickets d’aujourd’hui ».', true);
+        chips([{ label: IS_CX ? '🧾 Ouvrir l’Historique' : '📊 Ouvrir l’historique des ventes', k: 'go' }, { label: '🧾 Dernier ticket', k: 'last' }], function (x) {
+            if (x.k === 'last') return openTicket(allSales()[0], true);
+            try { if (IS_CX) cxSwitchTab('historique'); else { switchTab('stats'); setTimeout(function () { var h = $('stats-history-list'); if (h) h.scrollIntoView({ behavior: 'smooth', block: 'start' }); }, 250); } } catch (e) {}
+        });
+    }
+    function ticketIntent(text, n) {
+        var hasT = /\bticket|\bderniere? vente|\breçu de caisse|\brecu de caisse|\bfacturette/.test(n);
+        if (!hasT) return false;
+        if (/\b(resto|restaurant)\b/.test(n)) return false;                                   // ticket restaurant = mode de paiement
+        if (/^comment\b/.test(n) && !/(retrouve|trouve|voir|affiche|consulte|imprime)/.test(n)) return false;   // « comment … » : guide pas à pas
+        var L = allSales(), m;
+        if (/\b(ou|comment)\b.*\b(sont|trouver|retrouver|voir|consulter|acceder|se trouve|se trouvent|est|rechercher)\b/.test(n) || /^(retrouver|retrouve|rechercher|trouver) (mes |les |un |des )?ticket/.test(n)) { whereTickets(); return true; }
+        if (/(combien|nombre)\b.*\b(ticket|vente)/.test(n)) { listTickets(n); return true; }
+        if (/\b(annule|annuler|supprime|supprimer|rembourse|rembourser)\b/.test(n)) {
+            var s0 = L[0]; if (!s0) { bot('Aucun ticket.', true); return true; }
+            openTicket(s0, false);
+            bot('Pour annuler ce ticket : en administrateur, touchez « 🚫 Annuler ce ticket » en bas du ticket affiché' + (IS_CX ? '' : ' (ou Statistiques → Historique des ventes → « Sélection multiple » pour en annuler plusieurs)') + '. Je ne l’annule pas à votre place.', true); return true;
+        }
+        if ((m = n.match(/\bticket (?:n |no |n° |numero |num )?(\d{1,13})\b/))) {
+            var k = m[1], hit = L.filter(function (s) { return String(s.ticketNum) === k || String(s.id) === k || String(s.id).slice(-k.length) === k; })[0];
+            if (!hit) { bot('Je ne trouve pas le ticket « ' + k + ' ». Dites « tickets d’aujourd’hui » pour la liste.', true); return true; }
+            openTicket(hit, true); return true;
+        }
+        if (/\b(avant dernier|ticket precedent|precedent ticket|celui d avant)\b/.test(n)) { openTicket(L[1], true); return true; }
+        if ((m = n.match(/\b(\d+|deux|trois|quatre|cinq|six|sept|huit|dix) derniers? ticket/))) { var k2 = MONEYW[m[1]] || parseInt(m[1], 10) || 3; bot('📋 Les ' + Math.min(k2, L.length) + ' derniers tickets :', true); chips(L.slice(0, Math.min(k2, 10)).map(function (s) { return { label: tnum(s) + ' · ' + hm(s.date) + ' · ' + eur(s.total), s: s }; }), function (x) { openTicket(x.s, true); }); return true; }
+        if (/\b(aujourd hui|hier|ce matin|cette semaine|ce mois|du jour|de la journee)\b/.test(n) && !/\b(dernier|derniere|avant dernier)\b/.test(n)) { listTickets(/du jour|journee/.test(n) ? 'aujourd hui' : n); return true; }
+        if (/\b(reimprime|reimprimer|imprime|imprimer|reimpression|impression)\b/.test(n)) { var s1 = L[0]; if (openTicket(s1, false)) { try { if (IS_CX) cxPrintReceipt(); else printReceipt(); } catch (e) {} bot('🖨️ Impression du dernier ticket lancée.', true); } return true; }
+        if (/\b(affiche|afficher|montre|montrer|voir|ouvre|ouvrir|donne|revoir|sors|sortir|retrouve|je veux|dernier|derniere)\b/.test(n) || /^(le |un |mon )?ticket( de caisse)?$/.test(n)) { openTicket(L[0], true); return true; }
+        return false;
     }
     function assistValidate(given, explain) {
         var c = cartArr();
@@ -10361,13 +10455,18 @@ body.dark-mode .cxui-kpi.main .v { color:#34d399; }
         setTimeout(function () { finishCheck(before, st, received, 0); }, 350);
     }
     function handle(text, n) {
-        n = n || norm(text);
+        n = norm(text);   // MAJ-69 : toujours notre normalisation (garde « 37,40 »)
+        n = n.replace(/\b(tiquets?|tickettes?|tickete?s|tiket?s?|ticquets?)\b/g, 'ticket').replace(/\b(pannier|panie|pagnier)\b/g, 'panier').replace(/\bvalid(e|er|ez)?\b/g, function (w) { return w; }).replace(/\bencaiss(e|er|ez|é)\b/g, 'encaisser');
         var m;
+        if (ticketIntent(text, n)) return true;
+        if (/^(ferme|fermer|ferme toi|ferme l assistant|fermer l assistant|au revoir|bye|a plus|quitte|quitter)$/.test(n)) { bot('À bientôt ! 👋', true); setTimeout(function () { var pn = $('cv-panel'); if (pn) pn.style.display = 'none'; }, 900); return true; }
         // ── Aide à la validation de l'encaissement (MAJ-67) ──
         var given = amountIn(text, n);
         var onlyAmount = /^(le client |il |elle )?(m a |me |a )?(donne|remis|paye|recu|j ai recu|avec|un billet de|billet de|c est|ca fait)?\s*(un |une |deux |trois |quatre |cinq |six |sept |huit |neuf |dix |onze |douze |quinze |vingt |trente |quarante |cinquante |cent |\d+ ?)+(euros?|e|balles|eur)?( et \d+( centimes?)?)?$/.test(n);
         if (pay.pending && Date.now() - pay.pending < 90000 && given != null && onlyAmount && cartArr().length) { pay.pending = 0; assistValidate(given, false); return true; }
-        if (/(valide|valider|validez|validation|encaisse|encaisser|encaissement|finalise|finaliser|termine|terminer|conclus|conclure)\b.*\b(vente|panier|commande|achat|ticket|paiement|client)\b/.test(n)
+        var isQuestion = /^(comment|ou|pourquoi|explique|c est quoi|qu est ce|est ce que|quelle|quel|quand|a quoi)\b/.test(n) || /\b(comment|comment faire|marche a suivre|etapes)\b/.test(n);
+        if (isQuestion && /(valid|encaiss)/.test(n) && !/(je n arrive pas|j arrive pas)/.test(n)) { /* question : on laisse le guide pas à pas répondre */ }
+        else if (/(valide|valider|validez|validation|encaisse|encaisser|encaissement|finalise|finaliser|termine|terminer|conclus|conclure)\b.*\b(vente|panier|commande|achat|paiement|client)\b/.test(n)
             || /\b(peux tu|pourrais tu|tu peux|tu pourrais)\s+(me\s+)?(valider|encaisser|finaliser)/.test(n)
             || /(je n arrive pas|j arrive pas|je ne peux pas|je n y arrive pas|impossible d|aide moi a|aide moi pour)\s*(a |d |l )?(valider|encaisser|finaliser|faire payer)/.test(n)
             || /^(valide|valider|encaisse|encaisser|valide la|encaisse le)( stp| svp| s il te plait| maintenant)?$/.test(n)
@@ -10707,13 +10806,13 @@ body.dark-mode .cxui-kpi.main .v { color:#34d399; }
 
 <script>
 /* 📦 Version de l'application (ajoutée automatiquement à chaque mise à jour de la suite COVO)
-   • petite mention « v67 » en bas à gauche ; un clic affiche les détails
+   • petite mention « v69 » en bas à gauche ; un clic affiche les détails
    • la version utilisée sur cet appareil est notée (covo_app_versions) pour le rapport de COVO Pro
    • COVO Pro : rapport « 📦 Versions de la suite » (version en ligne de chaque satellite, nouveautés, mises à jour à faire) */
 (function () {
     'use strict';
     if (window.COVO_VERSION) return;
-    var ME = { app: 'caisse', name: 'Caisse Pro', v: '67', date: '2026-11-29', maj: 'MAJ-67' };
+    var ME = { app: 'caisse', name: 'Caisse Pro', v: '69', date: '2026-11-29', maj: 'MAJ-69' };
     window.COVO_VERSION = ME;
     var MAN = {};            // copie du manifeste au moment de la mise à jour (sert hors ligne)
     var URL_MAN = '../versions.json';
