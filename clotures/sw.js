@@ -1,7 +1,7 @@
 /* COVO — service worker de l'appli « clotures » : ouverture instantanée, même sur réseau lent ou hors ligne.
    • la page : réseau d'abord ; si le réseau met plus de 2,5 s, la copie en cache s'affiche et la version fraîche est rangée pour la prochaine fois
    • rien d'autre n'est mis en cache : ni Google Drive, ni Firebase, ni données (elles restent dans le navigateur, côté appli) */
-const VER = '641c477158', CACHE = 'covo-sat-clotures-' + VER;
+const VER = '3d352d62fd', CACHE = 'covo-sat-clotures-' + VER;
 self.addEventListener('install', e => { e.waitUntil(caches.open(CACHE).then(c => c.add(new Request('./', { cache: 'reload' }))).catch(() => {}).then(() => self.skipWaiting())); });
 self.addEventListener('activate', e => { e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k.startsWith('covo-sat-clotures-') && k !== CACHE).map(k => caches.delete(k)))).then(() => self.clients.claim())); });
 self.addEventListener('fetch', e => {
