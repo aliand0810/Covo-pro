@@ -1,5 +1,5 @@
 /* COVO Pro — service worker : chargement instantané des modules, page toujours à jour */
-const VER = '1b828e702d', CACHE = 'covo-appro-' + VER, ASSETS = ["./", "js/01-module.58cddd09fe.js", "js/02-ouverture-sans-page-compacte.7380887ce5.js", "js/03-covo-sync-noyau-partage-par-.6b3ebe5e90.js", "js/04-investissement-pro-module-co.1d51da415d.js", "js/05-approvisionnement-pro-mode-p.f0bacbf4fe.js", "css/01-refonte-affichage-approvisio.5e18b16848.css", "img/3bea330a6a.png"];
+const VER = '50b6607a45', CACHE = 'covo-appro-' + VER, ASSETS = ["./", "js/01-module.41f0bd3478.js", "js/02-ouverture-sans-page-compacte.7380887ce5.js", "js/03-covo-sync-noyau-partage-par-.6b3ebe5e90.js", "js/04-investissement-pro-module-co.1d51da415d.js", "js/05-approvisionnement-pro-mode-p.81906531f0.js", "css/01-refonte-affichage-approvisio.5e18b16848.css", "img/3bea330a6a.png"];
 self.addEventListener('install', e => { e.waitUntil(caches.open(CACHE).then(c => c.addAll(ASSETS)).catch(() => {}).then(() => self.skipWaiting())); });
 self.addEventListener('activate', e => { e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k.startsWith('covo-appro-') && k !== CACHE).map(k => caches.delete(k)))).then(() => self.clients.claim())); });
 self.addEventListener('fetch', e => {
