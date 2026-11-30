@@ -874,7 +874,7 @@ return tinf_uncompress;
 })();
 </script>
 <meta charset="UTF-8">
-<meta name="covo-version" content="v72 · 2026-11-30">
+<meta name="covo-version" content="v73 · 2026-11-30">
 <style id="covo-boot">body{visibility:hidden!important}html{background:#f4f6fb}html.covo-boot-dark{background:#0b1220}</style>
 <script>
 /* Ouverture sans « page compactée » : rien n'est affiché tant que la page n'a pas tous ses styles
@@ -6096,10 +6096,23 @@ window.cpMaybeShowInstallBanner = function(){
     // écran visible réel (sur téléphone, la zone de mise en page peut être plus large que l'écran si la page déborde)
     function vvp() { var v = window.visualViewport; return v ? { x: v.offsetLeft, y: v.offsetTop, w: v.width, h: v.height } : { x: 0, y: 0, w: innerWidth, h: innerHeight }; }
     function mob() { return vvp().w <= 700; }
+    function solo() { document.querySelectorAll('#ckp,#ckb').forEach(function (n) { n.remove(); }); }   // jamais deux outils affichés en même temps
     function dock(box) { var v = vvp(); box.classList.add('dock'); box.style.width = v.w + 'px'; box.style.left = v.x + 'px'; box.style.top = Math.max(v.y, v.y + v.h - box.offsetHeight) + 'px'; }
+    function nearTB(box) {
+        var tb = $('covo-toolbox'); if (!tb || getComputedStyle(tb).display === 'none') return false;
+        var a = tb.querySelector('.tb-panel'); if (!a || a.offsetParent === null || getComputedStyle(a).display === 'none') a = tb.querySelector('.tb-bubble');
+        if (!a || !a.getBoundingClientRect().width) return false;
+        var r = a.getBoundingClientRect(), v = vvp(), w = box.offsetWidth, h = box.offsetHeight, x;
+        if (r.right + 10 + w <= v.x + v.w - 8) x = r.right + 10;
+        else if (r.left - 10 - w >= v.x + 8) x = r.left - 10 - w;
+        else x = Math.max(v.x + 8, Math.min(v.x + v.w - w - 8, r.left));
+        var y = Math.max(v.y + 8, Math.min(v.y + v.h - h - 8, r.top));
+        box.style.left = x + 'px'; box.style.top = y + 'px'; return true;
+    }
     function place(box, el, bar) {
         var r = el.getBoundingClientRect(), w = box.offsetWidth, h = box.offsetHeight;
-        if (!bar && mob()) return dock(box);    // mobile : pavé ancré en bas de l'écran visible
+        if (!bar && mob()) return dock(box);
+        if (!bar && tbMode() && nearTB(box)) return;            // outil de la boîte à outils : toujours au même endroit, à côté d'elle    // mobile : pavé ancré en bas de l'écran visible
         var v = vvp(), x0 = v.x + 8, x1 = v.x + v.w - w - 8, y0 = v.y + 8, y1 = v.y + v.h;
         var left = bar ? Math.min(x1, Math.max(x0, r.right - w)) : Math.min(x1, Math.max(x0, r.left));
         var top = bar ? (r.top - h - 6 > y0 ? r.top - h - 6 : r.bottom + 6) : (r.bottom + h + 8 < y1 ? r.bottom + 6 : Math.max(y0, r.top - h - 6));
@@ -6115,6 +6128,7 @@ window.cpMaybeShowInstallBanner = function(){
         else if (TOUCH) { try { el.blur(); el.focus({ preventScroll: true }); } catch (e) {} }
         var dec = k === 'dec' || (el.type === 'number' && el.step && el.step !== '1' && el.step !== 'any' ? true : k === 'dec');
         var lbl = (el.getAttribute('aria-label') || el.placeholder || labelOf(el) || LAB[k] || 'Saisie').replace(/\s+/g, ' ').trim().slice(0, 40);
+        solo();
         padEl = document.createElement('div'); padEl.id = 'ckp'; padEl.setAttribute('role', 'dialog'); padEl.setAttribute('aria-label', 'Pavé numérique');
         padEl.innerHTML = '<div class="hd">🔢 <span></span><button type="button" data-k="kbd" title="Passer au clavier">⌨️ Clavier</button><button type="button" data-k="set" title="Réglages du choix Pavé / Clavier">⚙️</button><button type="button" data-k="x" title="Fermer (Échap)">✕</button></div>'
             + '<div class="scr" aria-live="polite"></div><div class="g">'
@@ -6131,6 +6145,7 @@ window.cpMaybeShowInstallBanner = function(){
             if (x === 'x') return closePad();
             if (x === 'set') return padMenu();
             if (x === 'pm') { var cc = cfg(), v = b.getAttribute('data-v'); if (v === 'forget') cc.prefs = {}; else cc.mode = v; save(cc); var mm = padEl.querySelector('.pmenu'); if (mm) mm.remove(); toast(v === 'forget' ? 'Choix de saisie oubliés' : 'Réglage enregistré'); return; }
+            if (x === 'kbd' && tbMode()) { setTB('kbd'); closePad(true); return openKbd(el2); }
             if (x === 'kbd') { var c = cfg(); if (c.prefs[kind(el2)] === 'pad') { delete c.prefs[kind(el2)]; save(c); } closePad(); useKeyboard(el2); return; }
             if (x === 'BS') back(el2); else if (x === 'C') { setVal(el2, ''); buf = isNum(el2) ? '' : null; fire(el2, 'input', 'BS'); fire(el2, 'keyup', 'Backspace'); }
             else if (x === 'EN') { fire(el2, 'keydown', 'Enter'); fire(el2, 'keypress', 'Enter'); fire(el2, 'keyup', 'Enter'); setTimeout(function () { if (cur === el2 && (!document.contains(el2) || el2.offsetParent === null)) closePad(); scr(); }, 60); }
@@ -6169,14 +6184,15 @@ window.cpMaybeShowInstallBanner = function(){
         }).join('');
     }
     function openKbd(el) {
-        if (isNum(el)) return openPad(el);           // champ de chiffres : le pavé convient mieux
+        if (isNum(el) && tbMode() !== 'kbd') return openPad(el);   // champ de chiffres : le pavé, sauf si le clavier a été choisi
         css(); closeBar(); closePad(true);
-        cur = el; buf = null; kbL = 'abc'; kbSh = 0;
+        cur = el; buf = isNum(el) ? String(el.value || '') : null; kbL = 'abc'; kbSh = 0;
         if (savedIM === null) savedIM = el.hasAttribute('inputmode') ? el.getAttribute('inputmode') : '';
         el.setAttribute('inputmode', 'none');
         if (document.activeElement !== el) try { el.focus({ preventScroll: true }); } catch (e) {}
         else if (TOUCH) { try { el.blur(); el.focus({ preventScroll: true }); } catch (e) {} }
         var lbl = (el.getAttribute('aria-label') || el.placeholder || labelOf(el) || 'Saisie').replace(/\s+/g, ' ').trim().slice(0, 50);
+        solo();
         padEl = document.createElement('div'); padEl.id = 'ckp'; padEl.className = 'kb'; padEl.setAttribute('role', 'dialog'); padEl.setAttribute('aria-label', 'Clavier');
         padEl.innerHTML = '<div class="hd">⌨️ <span></span><button type="button" data-k="topad" title="Passer au pavé numérique">🔢 Pavé</button><button type="button" data-k="x" title="Fermer (Échap)">✕</button></div><div class="scr" aria-live="polite"></div><div class="kg"></div>';
         padEl.querySelector('.hd span').textContent = lbl;
@@ -6185,13 +6201,14 @@ window.cpMaybeShowInstallBanner = function(){
         padEl.addEventListener('click', function (e) {
             var b = e.target.closest('button'); if (!b || !cur) return; var x = b.getAttribute('data-k'), el2 = cur;
             if (x === 'x') return closePad();
-            if (x === 'topad') { closePad(true); return openPad(el2); }
+            if (x === 'topad') { if (tbMode()) setTB('pad'); closePad(true); return openPad(el2); }
             if (x === 'SH') { kbSh = kbSh === 0 ? 1 : kbSh === 1 ? 2 : 0; kbDraw(); return; }
             if (x === 'SYM') { kbL = 'sym'; kbDraw(); return; }
             if (x === 'ABC') { kbL = 'abc'; kbDraw(); return; }
             if (x === 'BS') back(el2);
             else if (x === 'EN') { if (el2.tagName === 'TEXTAREA') insertRaw(el2, '\n'); else { fire(el2, 'keydown', 'Enter'); fire(el2, 'keypress', 'Enter'); fire(el2, 'keyup', 'Enter'); setTimeout(function () { if (cur === el2 && (!document.contains(el2) || el2.offsetParent === null)) closePad(); scr(); }, 60); } }
             else if (x === 'OK') { fire(el2, 'change'); closePad(); return; }
+            else if (isNum(el2)) { if (/^[0-9]$/.test(x)) insert(el2, x); else if (x === ',' || x === '.') insert(el2, '.'); else if (x === '-') { var v0 = buf != null ? buf : String(el2.value || ''); numSet(el2, v0.charAt(0) === '-' ? v0.slice(1) : '-' + v0); fire(el2, 'input', '-'); } }   // champ de chiffres : seules les touches utiles écrivent
             else { insertRaw(el2, x === 'SP' ? ' ' : (kbSh && x.length === 1 ? x.toUpperCase() : x)); if (kbSh === 1) { kbSh = 0; kbDraw(); } }
             scr();
         });
@@ -6216,6 +6233,8 @@ window.cpMaybeShowInstallBanner = function(){
     function showBar(el, k) {
         css(); closeBar();
         var rem = false;
+        if (tbMode()) return;                 // un outil est choisi dans la boîte à outils : pas de barre de choix en plus
+        solo();
         barEl = document.createElement('div'); barEl.id = 'ckb'; barEl.setAttribute('role', 'toolbar'); barEl.setAttribute('aria-label', 'Mode de saisie');
         barEl.innerHTML = '<button type="button" class="pad" data-a="pad" title="Ouvrir le pavé numérique">🔢 Pavé</button><button type="button" data-a="kbd" title="Utiliser le clavier">⌨️ Clavier</button>'
             + '<button type="button" class="rem" data-a="rem" title="Retenir ce choix pour les ' + LAB[k] + '">📌 Retenir</button><button type="button" class="set" data-a="set" title="Réglages du choix de saisie">⚙️</button>';
@@ -6273,11 +6292,12 @@ window.cpMaybeShowInstallBanner = function(){
     }, true);
     // défilement / redimensionnement (clavier du téléphone, défilement auto vers le champ) : on repositionne au lieu de fermer
     function keepBar() { if (!barEl) return; if (Date.now() - barAt < 900 || (barFor && document.activeElement === barFor)) { try { place(barEl, barFor, true); } catch (x) {} } else closeBar(); }
+    document.addEventListener('pointerup', function (e) { if (padEl && cur && tbMode() && e.target.closest && e.target.closest('#covo-toolbox')) setTimeout(function () { if (padEl && cur) place(padEl, cur, false); }, 30); }, true);
     window.addEventListener('resize', function () { if (padEl && cur) place(padEl, cur, false); keepBar(); });
     if (window.visualViewport) { var vvf = function () { if (padEl && cur && mob()) dock(padEl); }; visualViewport.addEventListener('resize', vvf); visualViewport.addEventListener('scroll', vvf); }
     window.addEventListener('scroll', function () { if (padEl && cur) place(padEl, cur, false); keepBar(); }, true);
     // Accès permanent : double-clic (souris) ou appui long (tactile) dans un champ → pavé, quel que soit le réglage
-    function force(el) { var k = kind(el); if (!k || k === 'long') return false; if (el.offsetParent === null && getComputedStyle(el).position !== 'fixed') return false; if (padEl && cur === el) return true; openPad(el); return true; }
+    function force(el) { if (tbMode()) return false; var k = kind(el); if (!k || k === 'long') return false; if (el.offsetParent === null && getComputedStyle(el).position !== 'fixed') return false; if (padEl && cur === el) return true; openPad(el); return true; }
     document.addEventListener('dblclick', function (e) { var el = e.target; if ((el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') && force(el)) { try { var n = String(el.value || '').length; el.setSelectionRange && el.type !== 'number' && el.setSelectionRange(n, n); } catch (x) {} } }, true);
     var lpT = 0, lpX = 0, lpY = 0, lpFired = false;
     document.addEventListener('pointerdown', function (e) {
@@ -6295,11 +6315,24 @@ window.cpMaybeShowInstallBanner = function(){
         + '#covo-toolbox .tb-inp-b{display:grid;grid-template-columns:1fr 1fr;gap:7px}'
         + '#covo-toolbox .tb-inp-b button{display:flex;align-items:center;justify-content:center;gap:6px;height:40px;padding:0 8px!important;border-radius:12px;border:1.5px solid var(--tb-line,rgba(0,0,0,.12));background:var(--tb-soft,rgba(5,150,105,.08));color:var(--tb-ink,#10231c);font-weight:800;font-size:.8rem;cursor:pointer;transition:background .15s,transform .08s}'
         + '#covo-toolbox .tb-inp-b button:active{transform:scale(.96)}#covo-toolbox .tb-inp-b button.on{background:linear-gradient(135deg,var(--tb-a,#059669),var(--tb-b,#064e3b));color:#fff;border-color:transparent;box-shadow:0 6px 16px -6px var(--tb-a,#059669)}'
+        + '#covo-toolbox .tb-inp-h small{font-weight:700;text-transform:none;letter-spacing:0;opacity:.8}'
+        + '#covo-toolbox .tb-rl{display:flex;align-items:center;justify-content:center;gap:6px;width:100%;height:38px;margin-top:9px;border-radius:12px;border:1.5px dashed var(--tb-line,rgba(0,0,0,.15));background:transparent;color:var(--tb-ink,#10231c);font-weight:800;font-size:.8rem;cursor:pointer}#covo-toolbox .tb-rl:hover{background:var(--tb-soft,rgba(5,150,105,.08))}#covo-toolbox .tb-rl.ask{background:#f59e0b;color:#fff;border-color:transparent}'
         + '#covo-toolbox .tb-inp-t{font-size:.7rem;line-height:1.35;color:var(--tb-mute,#64748b);margin:7px 2px 0}#covo-toolbox .tb-inp-t b{color:var(--tb-a,#059669)}'
         + '#covo-toolbox.tb-inp-on .tb-bubble::after{content:attr(data-inp);position:absolute;left:-6px;bottom:-6px;width:24px;height:24px;border-radius:50%;background:#2563eb;color:#fff;font-size:13px;display:flex;align-items:center;justify-content:center;border:2px solid #fff}';
+    function setTB(m) { try { if (m) localStorage.setItem(TBK, m); else localStorage.removeItem(TBK); } catch (x) {} tbSync(); }
+    var rlT = 0;
+    function reloadAsk(b) {
+        if (b.classList.contains('ask')) {
+            b.textContent = '⏳ Actualisation…'; closePad();
+            try { var c = cart; if (c && c.length) sessionStorage.setItem('covo_reload_cart', JSON.stringify(c)); } catch (e) {}   // le panier en cours survit au rechargement
+            try { location.reload(); } catch (e) {} return;
+        }
+        b.classList.add('ask'); b.textContent = '🔄 Toucher encore pour actualiser';
+        clearTimeout(rlT); rlT = setTimeout(function () { b.classList.remove('ask'); b.textContent = '🔄 Actualiser la page'; }, 3500);
+    }
     function tbSync() {
         var m = tbMode(), tb = $('covo-toolbox'); if (!tb) return;
-        tb.querySelectorAll('[data-tbi]').forEach(function (b) { var on = b.getAttribute('data-tbi') === m; b.classList.toggle('on', on); b.setAttribute('aria-pressed', on ? 'true' : 'false'); });
+        tb.querySelectorAll('[data-tbi="pad"],[data-tbi="kbd"]').forEach(function (b) { var on = b.getAttribute('data-tbi') === m; b.classList.toggle('on', on); b.setAttribute('aria-checked', on ? 'true' : 'false'); });
         var t = tb.querySelector('.tb-inp-t');
         if (t) t.innerHTML = m ? '<b>' + (m === 'pad' ? 'Pavé numérique' : 'Clavier') + ' actif</b> : touchez une zone de saisie, ' + (m === 'pad' ? 'le pavé' : 'le clavier') + ' écrit dedans. Retouchez le bouton pour l’arrêter.' : 'Choisissez un outil, puis touchez la zone de saisie à remplir.';
         tb.classList.toggle('tb-inp-on', !!m); var bb = tb.querySelector('.tb-bubble'); if (bb) bb.setAttribute('data-inp', m === 'pad' ? '🔢' : m === 'kbd' ? '⌨' : '');
@@ -6309,22 +6342,38 @@ window.cpMaybeShowInstallBanner = function(){
         var body = tb.querySelector('.tb-body'); if (!body || body.querySelector('.tb-inp')) return;
         if (!$('ck-tb-css')) { var st = document.createElement('style'); st.id = 'ck-tb-css'; st.textContent = TBCSS; document.head.appendChild(st); }
         var d = document.createElement('div'); d.className = 'tb-inp'; d.setAttribute('role', 'group'); d.setAttribute('aria-label', 'Saisie à l’écran');
-        d.innerHTML = '<div class="tb-inp-h">✍️ Saisie à l’écran</div><div class="tb-inp-b"><button type="button" data-tbi="pad" title="Pavé numérique : écrit dans la zone de saisie sélectionnée">🔢 Pavé numérique</button><button type="button" data-tbi="kbd" title="Clavier à l’écran : écrit dans la zone de saisie sélectionnée">⌨️ Clavier</button></div><div class="tb-inp-t"></div>';
+        d.innerHTML = '<div class="tb-inp-h">✍️ Saisie à l’écran <small>(un seul à la fois)</small></div><div class="tb-inp-b" role="radiogroup" aria-label="Outil de saisie"><button type="button" role="radio" data-tbi="pad" title="Pavé numérique : écrit dans la zone de saisie sélectionnée">🔢 Pavé numérique</button><button type="button" role="radio" data-tbi="kbd" title="Clavier à l’écran : écrit dans la zone de saisie sélectionnée">⌨️ Clavier</button></div><div class="tb-inp-t"></div><button type="button" class="tb-rl" data-tbi="reload" title="Recharger la page (vos données sont conservées)">🔄 Actualiser la page</button>';
         body.appendChild(d); tbSync();
     }
     ['pointerdown', 'mousedown'].forEach(function (t) { document.addEventListener(t, function (e) { if (e.target.closest && e.target.closest('[data-tbi]')) e.preventDefault(); }, true); });
     document.addEventListener('click', function (e) {
         var b = e.target.closest && e.target.closest('[data-tbi]'); if (!b) return;
         e.preventDefault(); e.stopPropagation();
-        var v = b.getAttribute('data-tbi'), m = tbMode() === v ? '' : v;
-        try { if (m) localStorage.setItem(TBK, m); else localStorage.removeItem(TBK); } catch (x) {}
-        tbSync(); closeBar();
+        var v = b.getAttribute('data-tbi');
+        if (v === 'reload') return reloadAsk(b);
+        var m = tbMode() === v ? '' : v;
+        setTB(m); closeBar();
         if (!m) { closePad(); return; }
-        var a = document.activeElement, t = editable(a) ? a : (lastEl && document.contains(lastEl) && lastEl.offsetParent !== null && editable(lastEl) ? lastEl : null);
+        var a = document.activeElement, t = editable(a) && !a.closest('#covo-toolbox') ? a : null;
         if (t) { if (m === 'kbd') openKbd(t); else openPad(t); }
         else toast(m === 'pad' ? '🔢 Pavé actif : touchez la zone de saisie' : '⌨️ Clavier actif : touchez la zone de saisie');
     }, true);
     tbUI(); setInterval(tbUI, 1500);
+    (function restoreCart() {
+        var raw = null; try { raw = sessionStorage.getItem('covo_reload_cart'); } catch (e) {} if (!raw) return;
+        var n = 0, iv = setInterval(function () {
+            var c; try { c = cart; } catch (e) { c = null; }
+            if (++n > 40) { clearInterval(iv); return; }
+            if (!c || !Array.isArray(c)) return;
+            clearInterval(iv); try { sessionStorage.removeItem('covo_reload_cart'); } catch (e) {}
+            if (c.length) return;                         // un panier existe déjà : on n'écrase rien
+            var items; try { items = JSON.parse(raw); } catch (e) { return; }
+            if (!Array.isArray(items) || !items.length) return;
+            Array.prototype.push.apply(c, items);
+            try { if (typeof cxRenderCart === 'function') { cxRenderCart(); if (typeof cxUpdateCartBadge === 'function') cxUpdateCartBadge(); } else if (typeof updateCartUI === 'function') updateCartUI(); } catch (e) {}
+            toast('🔄 Page actualisée — panier en cours conservé (' + items.length + ' ligne' + (items.length > 1 ? 's' : '') + ')');
+        }, 500);
+    })();
     window.covoKeypad = { open: function (el) { openPad(el || document.activeElement); }, keyboard: function (el) { openKbd(el || document.activeElement); }, mode: tbMode, close: function () { closePad(); closeBar(); }, kind: kind, cfg: cfg, reset: function () { save({ mode: 'auto', prefs: {} }); } };
 })();
 </script>
@@ -6344,13 +6393,13 @@ window.cpMaybeShowInstallBanner = function(){
 </script>
 <script>
 /* 📦 Version de l'application (ajoutée automatiquement à chaque mise à jour de la suite COVO)
-   • petite mention « v72 » en bas à gauche ; un clic affiche les détails
+   • petite mention « v73 » en bas à gauche ; un clic affiche les détails
    • la version utilisée sur cet appareil est notée (covo_app_versions) pour le rapport de COVO Pro
    • COVO Pro : rapport « 📦 Versions de la suite » (version en ligne de chaque satellite, nouveautés, mises à jour à faire) */
 (function () {
     'use strict';
     if (window.COVO_VERSION) return;
-    var ME = { app: 'historique', name: 'Historique Pro', v: '72', date: '2026-11-30', maj: 'MAJ-72' };
+    var ME = { app: 'historique', name: 'Historique Pro', v: '73', date: '2026-11-30', maj: 'MAJ-75' };
     window.COVO_VERSION = ME;
     var MAN = {};            // copie du manifeste au moment de la mise à jour (sert hors ligne)
     var URL_MAN = '../versions.json';

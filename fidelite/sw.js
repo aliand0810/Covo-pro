@@ -1,7 +1,7 @@
 /* COVO — service worker de l'appli « fidelite » : ouverture instantanée, même sur réseau lent ou hors ligne.
    • la page : réseau d'abord ; si le réseau met plus de 2,5 s, la copie en cache s'affiche et la version fraîche est rangée pour la prochaine fois
    • rien d'autre n'est mis en cache : ni Google Drive, ni Firebase, ni données (elles restent dans le navigateur, côté appli) */
-const VER = '610f3d7ed7', CACHE = 'covo-sat-fidelite-' + VER;
+const VER = '6e500686c4', CACHE = 'covo-sat-fidelite-' + VER;
 self.addEventListener('install', e => { e.waitUntil(caches.open(CACHE).then(c => c.add(new Request('./', { cache: 'reload' }))).catch(() => {}).then(() => self.skipWaiting())); });
 self.addEventListener('activate', e => { e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k.startsWith('covo-sat-fidelite-') && k !== CACHE).map(k => caches.delete(k)))).then(() => self.clients.claim())); });
 self.addEventListener('fetch', e => {
