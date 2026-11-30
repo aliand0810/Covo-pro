@@ -182,6 +182,197 @@
 
 
 <script>
+/* ⚡ Scan rapide + contrôle des doubles scans (MAJ-83)
+   1. Bips de scan : UN seul moteur audio partagé (avant : un nouveau à chaque bip, jamais libéré → lenteurs et
+      son coupé après des centaines de scans dans la journée).
+   2. Douchette : pendant la rafale de caractères d'un code-barres, la recherche, la boîte à outils et la fenêtre de
+      suggestions ne se recalculent plus à CHAQUE caractère ; un seul calcul juste avant « Entrée » (même résultat).
+   3. COVO Pro : un code-barres SCANNÉ dans la barre de recherche ajoute l'article au panier (avant : fiche
+      Traçabilité). Taper le code à la main puis Entrée ouvre toujours la fiche.
+   4. Même article scanné deux fois de suite (en moins de N secondes) : « Demander » (garder / retirer le 2e),
+      « Noter pour contrôle plus tard » (liste à vérifier) ou « Désactivé ». Réglage : boîte à outils › ⚙️ Réglages. */
+(function () {
+    'use strict';
+    if (window._covoScanPlus) return; window._covoScanPlus = true;
+
+    /* ── 1. Moteur audio unique ── */
+    try {
+        var AC = window.AudioContext || window.webkitAudioContext;
+        if (AC && !AC._covoShared) {
+            var shared = null;
+            var Shared = function () {
+                if (shared && shared.state !== 'closed') { if (shared.state === 'suspended') try { shared.resume(); } catch (e) {} return shared; }
+                shared = new AC(); try { shared.close = function () { return Promise.resolve(); }; } catch (e) {}      // jamais fermé : réutilisé pour tous les bips
+                return shared;
+            };
+            Shared.prototype = AC.prototype; Shared._covoShared = true;
+            window.AudioContext = Shared; if (window.webkitAudioContext) window.webkitAudioContext = Shared;
+        }
+    } catch (e) {}
+
+    /* ── 2. Rafale de douchette : un seul calcul ── */
+    var FAST = 35;                                         // ms entre deux caractères : en dessous, c'est une douchette
+    function isField(el) { return el && el.tagName === 'INPUT' && /^(text|search|number|tel|)$/i.test(el.getAttribute('type') || '') && !el.readOnly; }
+    function flush(el) { clearTimeout(el._spT);
+        if (el._spBurst && el.id === 'search-bar' && scanAddApp(String(el.value || '').trim())) { el._spBurst = false; window._covoScanAt = Date.now(); return; }   // douchette sans touche Entrée
+        if (el._spBurst && el.value !== el._spLast) { el._spLast = el.value; el._spFlush = true; try { el.dispatchEvent(new Event('input', { bubbles: true })); } finally { el._spFlush = false; } } el._spBurst = false; }
+    document.addEventListener('keydown', function (e) {
+        var el = e.target; if (!isField(el)) return;
+        var now = e.timeStamp || performance.now();             // heure d'émission de la touche (fiable même si le PC est chargé)
+        if (e.key && e.key.length === 1 && !e.ctrlKey && !e.altKey && !e.metaKey) {
+            var gap = now - (el._spKey || -1e9); el._spKey = now;
+            if (gap > 300 || !el._spStart) { el._spStart = now; el._spN = 0; }
+            el._spN = (el._spN || 0) + 1;
+            if (gap < FAST) el._spBurst = true;
+        } else if (e.key === 'Enter') {
+            var n = el._spN || 0, avg = n > 1 ? (el._spKey - el._spStart) / (n - 1) : 999;
+            var scanned = el._spBurst || (n >= 6 && avg < 50 && now - (el._spKey || 0) < 300);     // douchette : ≥ 6 caractères à moins de 50 ms d'écart en moyenne
+            el._spN = 0; el._spStart = 0;
+            var v = String(el.value || '').trim();
+            if (scanned || /^\d{6,14}$/.test(v)) { window._covoScanAt = Date.now(); window._covoScanCode = v; }
+            // COVO Pro : article scanné dans la recherche → panier, AVANT que la recherche n'ouvre la fiche Traçabilité
+            if (scanned && el.id === 'search-bar' && scanAddApp(v)) { el._spBurst = false; clearTimeout(el._spT); e.preventDefault(); e.stopImmediatePropagation(); return; }
+            if (el._spBurst) flush(el);                       // les gestionnaires d'Entrée voient le code complet, comme avant
+        }
+    }, true);
+    window.addEventListener('input', function (e) {
+        var el = e.target; if (!isField(el) || !e.isTrusted || el._spFlush) { if (el) el._spLast = el.value; return; }
+        if (el._spBurst && (e.timeStamp || performance.now()) - (el._spKey || 0) < FAST + 25) {
+            e.stopImmediatePropagation();                    // caractère intermédiaire du code : pas de recalcul
+            clearTimeout(el._spT); el._spT = setTimeout(function () { flush(el); }, 140);
+            return;
+        }
+        el._spLast = el.value;
+    }, true);
+
+    /* ── 3. COVO Pro : scan dans la barre de recherche → panier ── */
+    function P() { try { return products; } catch (e) { return []; } }
+    function scanAddApp(code) {
+        if (typeof window._processBarcodeBuffer !== 'function' || !code) return false;
+        var p = P().filter(function (x) { return x.barcode && String(x.barcode).toLowerCase() === code.toLowerCase(); })[0];
+        if (!p) return false;                                   // code inconnu : comportement habituel (création de fiche pour l'admin)
+        var inp = document.getElementById('search-bar'); if (inp) { inp.value = ''; inp._spLast = ''; try { inp.dispatchEvent(new Event('input', { bubbles: true })); } catch (e) {} }
+        try { barcodeBuffer = code; } catch (e) { try { addToCart(p.id); } catch (x) {} return true; }       // même chemin que la douchette hors champ
+        window._processBarcodeBuffer();
+        return true;
+    }
+
+    /* ── 4. Doubles scans ── */
+    var CK = 'covo_dblscan', LK = 'covo_dblscan_log';
+    function cfg() { try { var c = JSON.parse(localStorage.getItem(CK) || 'null') || {}; return { mode: c.mode || 'ask', sec: +c.sec || 4 }; } catch (e) { return { mode: 'ask', sec: 4 }; } }
+    function setCfg(c) { try { localStorage.setItem(CK, JSON.stringify(c)); } catch (e) {} }
+    function logs() { try { return JSON.parse(localStorage.getItem(LK) || '[]') || []; } catch (e) { return []; } }
+    function C() { try { return cart; } catch (e) { return []; } }
+    function find(id) { return P().filter(function (x) { return String(x.id) === String(id); })[0] || null; }
+    function qty(id) { return C().reduce(function (s, l) { return String(l.id) === String(id) && !l._resv ? s + (+l.quantity || 0) : s; }, 0); }
+    function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
+    function toast(m, t) { try { if (typeof showScanToast === 'function') showScanToast(m, t || 'info'); } catch (e) {} }
+    function who() { try { return (currentUser && (currentUser.username || currentUser.name)) || ''; } catch (e) { return ''; } }
+    var IS_CX = typeof window.cxAddToCart === 'function' || !!document.getElementById('cx-products-grid');
+    var last = null;
+    function removeOne(id) {
+        try {
+            if (IS_CX || typeof window.cxChangeQty === 'function') { var i = C().findIndex(function (l) { return String(l.id) === String(id) && !l._resv; }); if (i >= 0) window.cxChangeQty(i, -1); }
+            else window.updateCartQuantity(id, -1);
+            return true;
+        } catch (e) { return false; }
+    }
+    var CSS = '#dbs{position:fixed;left:50%;top:16px;transform:translateX(-50%);z-index:2147482600;width:min(440px,calc(100vw - 20px));background:var(--bg-card,#fff);color:var(--text-main,#0f172a);border-radius:18px;box-shadow:0 22px 56px rgba(15,23,42,.38);border:2px solid #f59e0b;overflow:hidden;font-family:inherit;animation:dbsIn .22s cubic-bezier(.2,1.2,.4,1)}@keyframes dbsIn{from{opacity:0;transform:translate(-50%,-10px)}to{opacity:1;transform:translateX(-50%)}}'
+        + '#dbs .hd{display:flex;gap:10px;align-items:center;padding:12px 14px;background:linear-gradient(135deg,#fef3c7,#fde68a);color:#78350f;font-weight:900}#dbs .hd span{font-size:1.5rem}#dbs .bd{padding:10px 14px 12px;font-size:.88rem;line-height:1.4}'
+        + '#dbs .bt{display:flex;gap:8px;margin-top:10px}#dbs .bt button{flex:1;border:none;border-radius:12px;padding:12px 8px;font-weight:900;font-size:.88rem;cursor:pointer;font-family:inherit}#dbs .ok{background:linear-gradient(135deg,#10b981,#047857);color:#fff}#dbs .no{background:linear-gradient(135deg,#f97316,#c2410c);color:#fff}'
+        + '#dbs .ft{display:flex;justify-content:space-between;align-items:center;margin-top:8px;font-size:.74rem;color:var(--text-muted,#64748b)}#dbs .ft a{color:#2563eb;cursor:pointer;text-decoration:underline}#dbs .bar{height:3px;background:#f59e0b;transform-origin:left;animation:dbsT linear forwards}@keyframes dbsT{to{transform:scaleX(0)}}'
+        + '#covo-toolbox .tb-dbs .seg{display:grid;grid-template-columns:1fr 1fr 1fr;gap:5px}#covo-toolbox .tb-dbs .seg button{height:34px;border-radius:10px;border:1.5px solid var(--tb-line,rgba(0,0,0,.12));background:var(--bg-card,#fff);color:var(--tb-ink,#10231c);font-weight:800;font-size:.7rem;cursor:pointer;padding:0 4px!important}'
+        + '#covo-toolbox .tb-dbs .seg button.on{background:linear-gradient(135deg,var(--tb-a,#059669),var(--tb-b,#064e3b));color:#fff;border-color:transparent}#covo-toolbox .tb-dbs .lst{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:7px;font-size:.72rem;color:var(--tb-mute,#64748b)}#covo-toolbox .tb-dbs .lst button{border:none;background:#f59e0b;color:#fff;border-radius:9px;padding:6px 9px!important;font-weight:800;font-size:.72rem;cursor:pointer}'
+        + '#dbl-ov{position:fixed;inset:0;z-index:2147482700;background:rgba(15,23,42,.55);display:flex;align-items:center;justify-content:center;padding:14px}#dbl-ov .bx{width:min(520px,100%);max-height:80vh;overflow:auto;background:var(--bg-card,#fff);color:var(--text-main,#0f172a);border-radius:18px;padding:16px;box-shadow:0 24px 60px rgba(0,0,0,.35)}#dbl-ov h3{margin:0 0 10px}#dbl-ov .r{display:flex;justify-content:space-between;gap:10px;padding:8px 0;border-bottom:1px solid rgba(100,116,139,.18);font-size:.85rem}#dbl-ov .r small{color:var(--text-muted,#64748b)}#dbl-ov .bt{display:flex;gap:8px;margin-top:12px}#dbl-ov .bt button{flex:1;border:none;border-radius:11px;padding:11px;font-weight:800;cursor:pointer}';
+    function css() { if (document.getElementById('dbs-css')) return; var s = document.createElement('style'); s.id = 'dbs-css'; s.textContent = CSS; document.head.appendChild(s); }
+    var askT = 0;
+    function closeAsk() { clearTimeout(askT); var o = document.getElementById('dbs'); if (o) o.remove(); }
+    function ask(p, id, n) {
+        css(); closeAsk();
+        var o = document.createElement('div'); o.id = 'dbs'; o.setAttribute('role', 'alertdialog');
+        o.innerHTML = '<div class="hd"><span>🔁</span>Article scanné deux fois</div><div class="bar" style="animation-duration:10s"></div><div class="bd">« <b>' + esc(p ? p.name : 'Article') + '</b> » vient d’être scanné 2 fois de suite (quantité au panier : <b>' + n + '</b>).<br>Était-ce voulu ?'
+            + '<div class="bt"><button type="button" class="ok" data-a="keep">✅ Oui, garder ' + n + '</button><button type="button" class="no" data-a="undo">↩️ Non, retirer le 2ᵉ</button></div>'
+            + '<div class="ft"><span>Sans réponse : gardé dans 10 s</span><a data-a="log">Ne plus demander (noter pour contrôle)</a></div></div>';
+        document.body.appendChild(o);
+        o.addEventListener('mousedown', function (e) { e.preventDefault(); });            // ne vole pas le focus du champ de scan
+        o.addEventListener('click', function (e) {
+            var b = e.target.closest('[data-a]'); if (!b) return; var a = b.getAttribute('data-a');
+            if (a === 'undo') { if (removeOne(id)) toast('↩️ 2ᵉ scan retiré — « ' + (p ? p.name : '') + ' » reste à ' + (n - 1), 'success'); }
+            else if (a === 'log') { var c = cfg(); c.mode = 'log'; setCfg(c); note(p, id, n); toast('🔁 Doubles scans : notés pour contrôle (boîte à outils › ⚙️ Réglages)', 'info'); syncUI(); }
+            closeAsk();
+        });
+        askT = setTimeout(closeAsk, 10000);
+    }
+    function note(p, id, n) {
+        var L = logs(); L.unshift({ at: new Date().toISOString(), id: id, name: p ? p.name : String(id), qty: n, app: IS_CX ? 'Caisse Pro' : 'COVO Pro', by: who() });
+        try { localStorage.setItem(LK, JSON.stringify(L.slice(0, 200))); } catch (e) {} syncUI();
+    }
+    function onScanAdd(id, before) {
+        var now = Date.now(), after = qty(id);
+        if (after <= before) return;                                // non ajouté (fenêtre de poids, rupture…) : rien à contrôler
+        var c = cfg(), dbl = last && String(last.id) === String(id) && now - last.t < c.sec * 1000;
+        last = { id: id, t: now };
+        if (!dbl || c.mode === 'off') { if (!dbl) closeAsk(); return; }
+        var p = find(id); if (p && p.unitType === 'kg') return;
+        last = null;                                                // le 3ᵉ scan ne redemande pas aussitôt
+        if (c.mode === 'log') { note(p, id, after); toast('🔁 « ' + (p ? p.name : '') + ' » scanné 2 fois — noté pour contrôle', 'info'); }
+        else ask(p, id, after);
+    }
+    var depth = 0;
+    function wrap(name) {
+        var o = window[name]; if (typeof o !== 'function' || o._dbs) return;
+        var w = function (id) {
+            if (depth) return o.apply(this, arguments);            // appel imbriqué (autre module qui enveloppe aussi l'ajout) : compté une seule fois
+            var scan = Date.now() - (window._covoScanAt || 0) < 700, before = scan ? qty(id) : 0;
+            if (scan) window._covoScanAt = 0;                      // un scan = un seul ajout contrôlé
+            depth++; var r; try { r = o.apply(this, arguments); } finally { depth--; }
+            if (scan) setTimeout(function () { onScanAdd(id, before); }, 0);
+            return r;
+        };
+        Object.keys(o).forEach(function (k) { if (/^_/.test(k)) try { w[k] = o[k]; } catch (e) {} });   // repères des autres modules conservés : ils ne ré-enveloppent pas
+        w._dbs = true; window[name] = w;
+    }
+    function wrapBuf() {      // COVO Pro : douchette hors champ (lecture globale du clavier)
+        var o = window._processBarcodeBuffer; if (typeof o !== 'function' || o._dbs) return;
+        var w = function () { window._covoScanAt = Date.now(); return o.apply(this, arguments); }; w._dbs = true; window._processBarcodeBuffer = w;
+    }
+    function install() { wrap('addToCart'); wrap('cxAddToCart'); wrapBuf(); }
+
+    /* Réglage dans la boîte à outils (onglet ⚙️ Réglages) */
+    function syncUI() {
+        var box = document.querySelector('#covo-toolbox .tb-dbs'); if (!box) return; var c = cfg(), n = logs().length;
+        box.querySelectorAll('[data-dbm]').forEach(function (b) { b.classList.toggle('on', b.getAttribute('data-dbm') === c.mode); });
+        var l = box.querySelector('.lst'); if (l) l.innerHTML = '<span>Même article 2 fois en moins de ' + c.sec + ' s</span>' + (n ? '<button type="button" data-dbl="1">📋 À contrôler (' + n + ')</button>' : '');
+    }
+    function tbUI() {
+        var pane = document.querySelector('#covo-toolbox .tb-inp'); if (!pane || pane.querySelector('.tb-dbs')) return;
+        css();
+        var d = document.createElement('div'); d.className = 'tb-sec tb-dbs';
+        d.innerHTML = '<div class="tb-inp-h">🔁 Doubles scans</div><div class="seg" role="radiogroup" aria-label="Contrôle des doubles scans"><button type="button" data-dbm="ask" title="Me demander si c’était voulu">Demander</button><button type="button" data-dbm="log" title="Ne pas interrompre : noter pour contrôle plus tard">Noter</button><button type="button" data-dbm="off" title="Aucun contrôle">Désactivé</button></div><div class="lst"></div>';
+        pane.insertBefore(d, pane.querySelector('.tb-ft'));
+        d.addEventListener('mousedown', function (e) { if (e.target.closest('button')) e.preventDefault(); });
+        d.addEventListener('click', function (e) {
+            var b = e.target.closest('[data-dbm]'); if (b) { e.stopPropagation(); var c = cfg(); c.mode = b.getAttribute('data-dbm'); setCfg(c); syncUI(); toast(c.mode === 'ask' ? '🔁 Doubles scans : je vous demanderai' : c.mode === 'log' ? '🔁 Doubles scans : notés pour contrôle plus tard' : '🔁 Contrôle des doubles scans désactivé', 'info'); return; }
+            if (e.target.closest('[data-dbl]')) { e.stopPropagation(); showLog(); }
+        });
+        syncUI();
+    }
+    function showLog() {
+        css(); var L = logs(), o = document.createElement('div'); o.id = 'dbl-ov';
+        o.innerHTML = '<div class="bx" role="dialog" aria-label="Doubles scans à contrôler"><h3>📋 Doubles scans à contrôler (' + L.length + ')</h3>'
+            + (L.length ? L.map(function (x) { var d = new Date(x.at); return '<div class="r"><span><b>' + esc(x.name) + '</b><br><small>' + esc(x.app) + (x.by ? ' · ' + esc(x.by) : '') + '</small></span><span style="text-align:right">×' + x.qty + '<br><small>' + d.toLocaleDateString('fr-FR') + ' ' + d.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' }) + '</small></span></div>'; }).join('') : '<p>Rien à contrôler.</p>')
+            + '<div class="bt"><button type="button" data-a="clr" style="background:#10b981;color:#fff">✅ Tout est contrôlé (vider)</button><button type="button" data-a="x" style="background:rgba(100,116,139,.15)">Fermer</button></div></div>';
+        document.body.appendChild(o);
+        o.addEventListener('click', function (e) { if (e.target === o) return o.remove(); var b = e.target.closest('[data-a]'); if (!b) return; if (b.getAttribute('data-a') === 'clr') { try { localStorage.removeItem(LK); } catch (x) {} syncUI(); } o.remove(); });
+    }
+    window.covoDoubleScan = { cfg: cfg, set: function (mode, sec) { var c = cfg(); if (mode) c.mode = mode; if (sec) c.sec = sec; setCfg(c); syncUI(); }, log: logs, show: showLog };
+    install(); var n0 = 0, iv = setInterval(function () { install(); tbUI(); if (++n0 > 60) clearInterval(iv); }, 500);
+    setInterval(tbUI, 3000);
+})();
+</script>
+
+
+<script>
 /* 🚀 COVO — applications installées (MAJ-71)
    • Satellite ouvert dans un onglet du navigateur alors qu'il est installé sur cet appareil
      → il bascule automatiquement dans son application (fenêtre dédiée), l'onglet se ferme.
@@ -874,7 +1065,7 @@ return tinf_uncompress;
 })();
 </script>
 <meta charset="UTF-8">
-<meta name="covo-version" content="v79 · 2026-11-30">
+<meta name="covo-version" content="v83 · 2026-11-30">
 <style id="covo-boot">body{visibility:hidden!important}html{background:#f4f6fb}html.covo-boot-dark{background:#0b1220}</style>
 <script>
 /* Ouverture sans « page compactée » : rien n'est affiché tant que la page n'a pas tous ses styles
@@ -5065,7 +5256,7 @@ window.cpMaybeShowInstallBanner = function(){
         var d = sb.closest('details.st'), idx = Array.prototype.indexOf.call($('tg-main').querySelectorAll('details.st'), d), D = data();
         var g = D && D.BY[D.cur ? D.cur() : ''];
         if (sb.getAttribute('data-cv') === 'say') { d.open = true; var it = [{ el: d.querySelector('summary'), text: stepTitle(d.querySelector('summary')) + '.' }]; d.querySelectorAll('li').forEach(function (li, k) { it.push({ el: li, text: 'Étape ' + (k + 1) + '. ' + li.textContent }); }); talk(it); return; }
-        if (g && g.steps && g.steps[idx]) { stopTalk(); try { var x = $('tg-x'); if (x) x.click(); } catch (er) {} if (!isOn()) { requestActivation(); return; } openPanel(); startGuide(g, idx); }
+        if (g && g.steps && g.steps[idx]) { stopTalk(); try { var x = $('tg-x'); if (x) x.click(); } catch (er) {} if (isOn()) openPanel(); startGuide(g, idx); }   // MAJ-83 : le guidage à l'écran ne demande plus l'activation de la voix
     }, true);
     new MutationObserver(function () { if ($('tg-main')) decorateGuide(); }).observe(document.documentElement, { childList: true, subtree: true });
 
@@ -5756,7 +5947,61 @@ window.cpMaybeShowInstallBanner = function(){
     }
     try { speechSynthesis.addEventListener && speechSynthesis.addEventListener('voiceschanged', function () { var b = $('cv-set'); if (b && b.querySelector('select[data-s="vname"]').options.length < 2) { b.remove(); openSettings(); } }); } catch (e) {}
 
-    window.covoVoiceAssistant = { chips: chips, listen: listen, stopListen: stopListen, stopTalk: stopTalk, cfg: cfg, saveCfg: saveCfg, bot: bot, open: openPanel, ask: ask, search: search, findTarget: findTarget, state: S, settings: openSettings, app: HERE, routeApp: function (k, q) { var a = APPS.filter(function (x) { return x.k === k; })[0]; if (a) routeApp(a, q); } };
+    /* ───── 🧭 « Comment faire ? » (MAJ-83) : toutes les démarches des guides, recherche, puis guidage à l'écran ───── */
+    function howList() {
+        var D = data(); if (!D || !D.G) return [];
+        var out = []; D.G.forEach(function (g) { (g.steps || []).forEach(function (st, i) { out.push({ g: g, i: i, t: String(st.t || '').replace(/\s*\(admin\)/, ''), sec: g.t, n: (st.s || []).length, k: norm(st.t + ' ' + g.t + ' ' + (st.s || []).join(' ')) }); }); });
+        return out;
+    }
+    function howTo(q0) {
+        css(); var old = $('cv-how'); if (old) old.remove();
+        var all = howList();
+        var o = document.createElement('div'); o.id = 'cv-how';
+        o.innerHTML = '<div class="bx" role="dialog" aria-label="Comment faire ?"><div class="hd"><b>🧭 Comment faire ?</b><button type="button" data-x="1" aria-label="Fermer">✕</button></div>'
+            + '<p class="sub">Choisissez ce que vous voulez faire : je vous montre <b>où cliquer</b>, étape par étape, directement à l’écran.</p>'
+            + '<input type="search" id="cv-how-q" placeholder="Ex. encaisser, retour client, ajouter un produit…" autocomplete="off"><div class="ls" id="cv-how-ls"></div></div>';
+        document.body.appendChild(o);
+        var inp = o.querySelector('#cv-how-q'), ls = o.querySelector('#cv-how-ls');
+        function draw() {
+            var q = norm(inp.value).split(/\s+/).filter(Boolean), sec = '', h = '', n = 0;
+            all.forEach(function (x, idx) {
+                if (q.length && !q.every(function (w) { return x.k.indexOf(w) >= 0; })) return;
+                if (x.sec !== sec) { sec = x.sec; h += '<div class="sec">' + esc(sec) + '</div>'; }
+                h += '<button type="button" class="it" data-h="' + idx + '"><span>' + esc(x.t) + '</span><small>' + x.n + ' étape' + (x.n > 1 ? 's' : '') + ' ›</small></button>'; n++;
+            });
+            ls.innerHTML = n ? h : '<p class="no">Aucune démarche trouvée. Essayez un autre mot, ou ouvrez l’assistant 🎙️ pour poser votre question.</p>';
+        }
+        inp.addEventListener('input', draw); if (q0) inp.value = q0; draw(); setTimeout(function () { inp.focus(); }, 30);
+        o.addEventListener('click', function (e) {
+            if (e.target === o || e.target.closest('[data-x]')) { o.remove(); return; }
+            var b = e.target.closest('[data-h]'); if (!b) return; var x = all[+b.getAttribute('data-h')]; o.remove();
+            try { var tx = $('tg-x'); if (tx && tx.offsetParent) tx.click(); } catch (er) {}
+            startGuide(x.g, x.i);
+        });
+        o.addEventListener('keydown', function (e) { if (e.key === 'Escape') { e.stopPropagation(); o.remove(); } else if (e.key === 'Enter') { var f = ls.querySelector('[data-h]'); if (f) { e.preventDefault(); f.click(); } } });
+    }
+    function howCss() {
+        if ($('cv-how-css')) return; var s = document.createElement('style'); s.id = 'cv-how-css';
+        s.textContent = '#cv-how{position:fixed;inset:0;z-index:2147482800;background:rgba(15,23,42,.55);backdrop-filter:blur(3px);display:flex;align-items:flex-start;justify-content:center;padding:6vh 14px 14px}'
+            + '#cv-how .bx{width:min(560px,100%);max-height:84vh;display:flex;flex-direction:column;background:var(--bg-card,#fff);color:var(--text-main,#0f172a);border-radius:20px;box-shadow:0 30px 80px rgba(0,0,0,.4);overflow:hidden;font-family:inherit}'
+            + '#cv-how .hd{display:flex;align-items:center;justify-content:space-between;padding:14px 16px;background:linear-gradient(135deg,#2563eb,#1e3a8a);color:#fff;font-size:1.05rem}#cv-how .hd button{border:none;background:rgba(255,255,255,.18);color:#fff;border-radius:9px;width:32px;height:32px;cursor:pointer}'
+            + '#cv-how .sub{margin:10px 16px 8px;font-size:.86rem;color:var(--text-muted,#64748b)}#cv-how input{margin:0 16px 10px;padding:12px 14px;border-radius:12px;border:1.5px solid rgba(100,116,139,.3);font-size:.95rem;background:var(--bg-body,#f8fafc);color:inherit}'
+            + '#cv-how .ls{overflow:auto;padding:0 10px 12px}#cv-how .sec{margin:10px 6px 4px;font-size:.7rem;font-weight:900;letter-spacing:.06em;text-transform:uppercase;color:var(--text-muted,#64748b)}'
+            + '#cv-how .it{display:flex;width:100%;align-items:center;justify-content:space-between;gap:10px;text-align:left;border:none;background:transparent;color:inherit;padding:11px 10px;border-radius:12px;font:700 .92rem inherit;font-family:inherit;cursor:pointer}#cv-how .it:hover,#cv-how .it:focus{background:rgba(37,99,235,.1);outline:none}#cv-how .it small{flex:none;color:#2563eb;font-weight:800}#cv-how .no{padding:14px;color:var(--text-muted,#64748b)}'
+            + '#covo-toolbox .tb-how{display:flex;align-items:center;justify-content:center;gap:8px;width:100%;height:44px;border:none;border-radius:13px;background:linear-gradient(135deg,#2563eb,#1e3a8a);color:#fff;font-weight:900;font-size:.88rem;cursor:pointer;box-shadow:0 8px 20px -8px #2563eb}';
+        document.head.appendChild(s);
+    }
+    var _howCss0 = css; css = function () { _howCss0(); howCss(); };
+    window.covoHowTo = howTo;
+    function howTb() {
+        var pane = document.querySelector('#covo-toolbox .tb-inp'); if (!pane || pane.querySelector('.tb-how') || !data()) return; css();
+        var b = document.createElement('button'); b.type = 'button'; b.className = 'tb-how'; b.innerHTML = '🧭 Comment faire ? <small style="opacity:.8;font-weight:700">(F1)</small>'; b.title = 'Je vous montre où cliquer, étape par étape';
+        b.addEventListener('mousedown', function (e) { e.preventDefault(); }); b.addEventListener('click', function (e) { e.stopPropagation(); howTo(); });
+        pane.insertBefore(b, pane.firstChild);
+    }
+    setInterval(howTb, 2000);
+    document.addEventListener('keydown', function (e) { if (e.key === 'F1' && !e.ctrlKey && !e.altKey && data()) { e.preventDefault(); howTo(); } }, true);
+    window.covoVoiceAssistant = { chips: chips, listen: listen, stopListen: stopListen, stopTalk: stopTalk, cfg: cfg, saveCfg: saveCfg, bot: bot, open: openPanel, ask: ask, search: search, findTarget: findTarget, state: S, settings: openSettings, howTo: howTo, guide: function (g, i) { startGuide(g, i || 0); }, app: HERE, routeApp: function (k, q) { var a = APPS.filter(function (x) { return x.k === k; })[0]; if (a) routeApp(a, q); } };
 
     function boot() {
         if (!document.body) return setTimeout(boot, 300); css(); mountStrip(); refreshFab();
@@ -6493,13 +6738,13 @@ window.cpMaybeShowInstallBanner = function(){
 
 <script>
 /* 📦 Version de l'application (ajoutée automatiquement à chaque mise à jour de la suite COVO)
-   • petite mention « v79 » en bas à gauche ; un clic affiche les détails
+   • petite mention « v83 » en bas à gauche ; un clic affiche les détails
    • la version utilisée sur cet appareil est notée (covo_app_versions) pour le rapport de COVO Pro
    • COVO Pro : rapport « 📦 Versions de la suite » (version en ligne de chaque satellite, nouveautés, mises à jour à faire) */
 (function () {
     'use strict';
     if (window.COVO_VERSION) return;
-    var ME = { app: 'finances', name: 'Finances Pro', v: '79', date: '2026-11-30', maj: 'MAJ-82' };
+    var ME = { app: 'finances', name: 'Finances Pro', v: '83', date: '2026-11-30', maj: 'MAJ-83' };
     window.COVO_VERSION = ME;
     var MAN = {};            // copie du manifeste au moment de la mise à jour (sert hors ligne)
     var URL_MAN = '../versions.json';
