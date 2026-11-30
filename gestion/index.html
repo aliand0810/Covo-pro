@@ -721,7 +721,7 @@ return tinf_uncompress;
 })();
 </script>
 <meta charset="UTF-8">
-<meta name="covo-version" content="v69 · 2026-11-29">
+<meta name="covo-version" content="v70 · 2026-11-30">
 <style id="covo-boot">body{visibility:hidden!important}html{background:#f4f6fb}html.covo-boot-dark{background:#0b1220}</style>
 <script>
 /* Ouverture sans « page compactée » : rien n'est affiché tant que la page n'a pas tous ses styles
@@ -18586,6 +18586,243 @@ var QRCode;!function(){function a(a){this.mode=c.MODE_8BIT_BYTE,this.data=a,this
 </script>
 
 <script>
+/* ⌨️🔢 COVO — choix « Pavé numérique » ou « Clavier » sur les champs de saisie (MAJ-70)
+   • Un seul module, branché par délégation (focusin) : couvre les champs écrits dans la page, ceux créés en
+     JavaScript, les fenêtres (modales) et pop-ups, dans toutes les applis COVO.
+   • Champ numérique / code / PIN → petite barre « 🔢 Pavé · ⌨️ Clavier » près du champ (non bloquante, disparaît seule).
+     Champ texte / recherche → la barre n'apparaît que sur écran tactile. Notes longues, e-mail, dates… → jamais.
+   • « 📌 Retenir » mémorise le choix pour ce type de champ (montants, quantités, codes…) ; ⚙️ pour régler / oublier.
+   • Pavé : chiffres, 00, point décimal, ⌫, C, ↵ Entrée, OK. Il écrit dans le champ comme le clavier (événements input/keyup/
+     change) : calculs, filtres, scans et validations existants fonctionnent sans changement. Le clavier système reste masqué
+     tant que le pavé est ouvert ; un clavier physique ou une douchette continuent de marcher.
+   • Fermeture : OK, Échap, clic à l'extérieur, passage à un autre champ. */
+(function () {
+    'use strict';
+    if (window._covoKeypad) return; window._covoKeypad = true;
+    var K = 'covo_kbd_cfg';
+    function cfg() { try { var c = JSON.parse(localStorage.getItem(K) || '{}') || {}; c.mode = c.mode || 'auto'; c.prefs = c.prefs || {}; return c; } catch (e) { return { mode: 'auto', prefs: {} }; } }
+    function save(c) { try { localStorage.setItem(K, JSON.stringify(c)); } catch (e) {} }
+    var TOUCH = !!(window.matchMedia && matchMedia('(pointer: coarse)').matches) || ('ontouchstart' in window && navigator.maxTouchPoints > 0);
+    var SKIP = /^(checkbox|radio|file|color|range|hidden|submit|button|reset|image|date|time|datetime-local|month|week|email|url)$/;
+    var LAB = { dec: 'montants / prix', int: 'quantités / nombres', code: 'codes-barres / n° de carte', pin: 'codes PIN', search: 'recherches', text: 'textes' };
+
+    /* ── Nature du champ ── */
+    function labelOf(el) {
+        var t = '';
+        try { if (el.labels && el.labels[0]) t += ' ' + el.labels[0].textContent; } catch (e) {}
+        var p = el.previousElementSibling; if (p && /^(LABEL|SPAN|B|SMALL|DIV)$/.test(p.tagName) && p.textContent.length < 60) t += ' ' + p.textContent;
+        return t;
+    }
+    function kind(el) {
+        if (!el || el.disabled || el.readOnly || el.closest('[data-nokbd],#ckp,#ckb,#cv-panel')) return null;
+        if (el.isContentEditable && el.tagName !== 'INPUT' && el.tagName !== 'TEXTAREA') return null;
+        if (el.tagName === 'TEXTAREA') return 'long';
+        if (el.tagName !== 'INPUT') return null;
+        var t = (el.getAttribute('type') || 'text').toLowerCase(); if (SKIP.test(t)) return null;
+        var s = [el.id, el.name, el.placeholder, el.className, el.getAttribute('aria-label'), el.getAttribute('inputmode'), el.getAttribute('title'), labelOf(el)].join(' ').toLowerCase();
+        if (t === 'password' || /\bpin\b|-pin|pin-|code secret|mot de passe/.test(s)) return 'pin';
+        if (t === 'search' || /search|recherch|cherch|filtre|filter|🔍|🔎/.test(s)) return 'search';
+        if (/barcode|code.?barre|\bean\b|scan|cardcode|n° de carte|lclt|t[ée]l[ée]phone|\btel\b|phone|siret|iban/.test(s)) return 'code';
+        if (t === 'tel') return 'code';
+        var im = (el.getAttribute('inputmode') || '').toLowerCase();
+        if (t === 'number' || im === 'decimal' || im === 'numeric' || /prix|price|montant|amount|total|€|euro|tarif|co[uû]t|cost|remise|discount|tva|%|poids|kg|weight|acompte|re[çc]u|received|cash|\bcb\b|esp[eè]ces|plafond|palier|solde|caisse|fond/.test(s)) {
+            if (/qty|qte|quantit|stock|seuil|nombre|\bnb\b|count|points|pack|colis|unit[ée]s?\b|jours|mois|ann[ée]e|heures?|minutes?/.test(s) && !/prix|price|montant|€|euro|poids|kg/.test(s)) return 'int';
+            return 'dec';
+        }
+        if (/qty|qte|quantit|stock|seuil|nombre|\bnb\b|points|pack/.test(s)) return 'int';
+        if (/note|comment|descri|message|motif|adresse|remarque/.test(s)) return 'long';
+        return 'text';
+    }
+    function offer(k) {
+        var c = cfg(); if (c.mode === 'never' || !k || k === 'long') return false;
+        if (k === 'text' || k === 'search') return TOUCH && c.mode !== 'numeric';
+        return c.mode !== 'touch' || TOUCH;
+    }
+
+    /* ── Styles ── */
+    var CSS = '#ckb{position:fixed;z-index:2147483200;display:flex;align-items:center;gap:4px;padding:4px;border-radius:12px;background:rgba(15,23,42,.94);box-shadow:0 8px 24px rgba(0,0,0,.28);font:700 12px/1 system-ui,-apple-system,"Segoe UI",sans-serif;color:#e2e8f0;animation:ckIn .14s ease-out}'
+        + '@keyframes ckIn{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:none}}'
+        + '#ckb button{border:none;border-radius:9px;padding:7px 10px;font:800 12px/1 inherit;font-family:inherit;cursor:pointer;background:rgba(255,255,255,.1);color:#fff;white-space:nowrap}#ckb button:hover{background:rgba(255,255,255,.2)}'
+        + '#ckb button.pad{background:linear-gradient(135deg,#2563eb,#1d4ed8)}#ckb button.rem{background:transparent;color:#94a3b8;padding:7px 6px}#ckb button.rem.on{color:#fbbf24}#ckb button.set{background:transparent;color:#94a3b8;padding:7px 5px}'
+        + '#ckb .menu{position:absolute;top:calc(100% + 6px);right:0;background:#0f172a;border-radius:12px;padding:8px;display:flex;flex-direction:column;gap:4px;min-width:230px;box-shadow:0 10px 30px rgba(0,0,0,.35)}#ckb .menu b{font-size:11px;color:#94a3b8;padding:2px 4px}#ckb .menu button{text-align:left;background:transparent}#ckb .menu button.on{background:rgba(37,99,235,.35)}'
+        + '#ckp{position:fixed;z-index:2147483300;width:272px;padding:10px;border-radius:18px;background:var(--bg-card,#fff);color:var(--text-main,#0f172a);box-shadow:0 18px 50px rgba(15,23,42,.35);border:1px solid rgba(100,116,139,.2);font-family:system-ui,-apple-system,"Segoe UI",sans-serif;animation:ckIn .14s ease-out;touch-action:manipulation;user-select:none;-webkit-user-select:none}'
+        + '#ckp .hd{display:flex;align-items:center;gap:6px;margin:0 2px 8px;font-size:12px;font-weight:800;color:var(--text-muted,#64748b)}#ckp .hd span{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#ckp .hd button{border:none;background:rgba(100,116,139,.14);color:inherit;border-radius:8px;padding:5px 8px;font:800 11px inherit;font-family:inherit;cursor:pointer}'
+        + '#ckp .scr{font:800 20px/1.2 ui-monospace,Menlo,Consolas,monospace;text-align:right;padding:8px 10px;border-radius:10px;background:rgba(100,116,139,.1);margin-bottom:8px;min-height:24px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;direction:rtl}'
+        + '#ckp .g{display:grid;grid-template-columns:repeat(4,1fr);gap:6px}#ckp .g button{height:50px;border:none;border-radius:12px;font:800 20px/1 system-ui,-apple-system,"Segoe UI",sans-serif;cursor:pointer;background:rgba(100,116,139,.12);color:inherit;transition:transform .06s,filter .1s}'
+        + '#ckp .g button:active{transform:scale(.94);filter:brightness(.92)}#ckp .g .fn{font-size:15px;background:rgba(100,116,139,.2)}#ckp .g .ok{background:linear-gradient(135deg,#10b981,#047857);color:#fff;font-size:17px}#ckp .g .en{background:rgba(37,99,235,.15);color:#1d4ed8;font-size:16px}#ckp .g .dis{opacity:.3;pointer-events:none}'
+        + '#ckp.dock{border-radius:20px 20px 0 0;padding:10px 12px calc(12px + env(safe-area-inset-bottom));box-sizing:border-box}#ckp.dock .g button{height:56px}'
+        + 'body.dark-mode #ckp .g .en{color:#93c5fd}';
+    function css() { if (document.getElementById('ck-css')) return; var s = document.createElement('style'); s.id = 'ck-css'; s.textContent = CSS; (document.head || document.documentElement).appendChild(s); }
+    function $(id) { return document.getElementById(id); }
+    function hold(e) { e.preventDefault(); }   // les boutons ne volent pas le focus du champ
+
+    /* ── Écriture dans le champ (comme le clavier) ── */
+    function setVal(el, v) {
+        var proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+        var d = Object.getOwnPropertyDescriptor(proto, 'value'); if (d && d.set) d.set.call(el, v); else el.value = v;
+    }
+    function caret(el) { try { if (typeof el.selectionStart === 'number') return [el.selectionStart, el.selectionEnd]; } catch (e) {} return null; }
+    function fire(el, type, key) {
+        try {
+            if (type === 'input') el.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: key === 'BS' ? 'deleteContentBackward' : 'insertText', data: key && key.length === 1 ? key : null }));
+            else if (type === 'change') el.dispatchEvent(new Event('change', { bubbles: true }));
+            else el.dispatchEvent(new KeyboardEvent(type, { key: key, code: key === 'Enter' ? 'Enter' : '', keyCode: key === 'Enter' ? 13 : 0, which: key === 'Enter' ? 13 : 0, bubbles: true, cancelable: true }));
+        } catch (e) {}
+    }
+    // champs type="number" : le navigateur refuse une valeur intermédiaire (« 10. ») → on tape dans un tampon
+    var buf = null;
+    function isNum(el) { return el && el.type === 'number'; }
+    function numSet(el, b) { buf = b; var v = b.replace(/\.$/, ''); if (v === '-' ) v = ''; setVal(el, v); }
+    function insert(el, txt) {
+        if (isNum(el)) { var b = buf == null ? String(el.value || '') : buf; if (txt === '.' && b.indexOf('.') >= 0) return; if (txt === '.' && (b === '' || b === '-')) b += '0'; numSet(el, b + txt); fire(el, 'input', txt); fire(el, 'keyup', txt.slice(-1)); return; }
+        var v = String(el.value || ''), c = caret(el), ml = parseInt(el.getAttribute('maxlength'), 10);
+        if (txt === '.' && /[.,]/.test(v)) return;
+        var nv, pos;
+        if (c) { nv = v.slice(0, c[0]) + txt + v.slice(c[1]); pos = c[0] + txt.length; } else { nv = v + txt; pos = null; }
+        if (ml > 0 && nv.length > ml) return;
+        if (el.type === 'number' && txt === '.' && v === '') nv = '0.';
+        setVal(el, nv); if (pos != null) try { el.setSelectionRange(pos, pos); } catch (e) {}
+        fire(el, 'input', txt); fire(el, 'keyup', txt.slice(-1));
+    }
+    function back(el) {
+        if (isNum(el)) { var b = buf == null ? String(el.value || '') : buf; numSet(el, b.slice(0, -1)); fire(el, 'input', 'BS'); fire(el, 'keyup', 'Backspace'); return; }
+        var v = String(el.value || ''), c = caret(el), nv, pos;
+        if (c && c[0] !== c[1]) { nv = v.slice(0, c[0]) + v.slice(c[1]); pos = c[0]; }
+        else if (c) { if (!c[0]) return; nv = v.slice(0, c[0] - 1) + v.slice(c[0]); pos = c[0] - 1; }
+        else { nv = v.slice(0, -1); pos = null; }
+        setVal(el, nv); if (pos != null) try { el.setSelectionRange(pos, pos); } catch (e) {}
+        fire(el, 'input', 'BS'); fire(el, 'keyup', 'Backspace');
+    }
+
+    /* ── Pavé numérique ── */
+    var cur = null, padEl = null, barEl = null, barT = 0, savedIM = null;
+    // écran visible réel (sur téléphone, la zone de mise en page peut être plus large que l'écran si la page déborde)
+    function vvp() { var v = window.visualViewport; return v ? { x: v.offsetLeft, y: v.offsetTop, w: v.width, h: v.height } : { x: 0, y: 0, w: innerWidth, h: innerHeight }; }
+    function mob() { return vvp().w <= 700; }
+    function dock(box) { var v = vvp(); box.classList.add('dock'); box.style.width = v.w + 'px'; box.style.left = v.x + 'px'; box.style.top = Math.max(v.y, v.y + v.h - box.offsetHeight) + 'px'; }
+    function place(box, el, bar) {
+        var r = el.getBoundingClientRect(), w = box.offsetWidth, h = box.offsetHeight;
+        if (!bar && mob()) return dock(box);    // mobile : pavé ancré en bas de l'écran visible
+        var v = vvp(), x0 = v.x + 8, x1 = v.x + v.w - w - 8, y0 = v.y + 8, y1 = v.y + v.h;
+        var left = bar ? Math.min(x1, Math.max(x0, r.right - w)) : Math.min(x1, Math.max(x0, r.left));
+        var top = bar ? (r.top - h - 6 > y0 ? r.top - h - 6 : r.bottom + 6) : (r.bottom + h + 8 < y1 ? r.bottom + 6 : Math.max(y0, r.top - h - 6));
+        box.style.left = left + 'px'; box.style.top = top + 'px';
+    }
+    function scr() { if (padEl && cur) padEl.querySelector('.scr').textContent = (cur.type === 'password' ? String(cur.value || '').replace(/./g, '•') : (isNum(cur) && buf != null ? buf : cur.value)) || ' '; }
+    function openPad(el) {
+        css(); closeBar(); closePad(true);
+        var k = kind(el) || 'dec'; cur = el; buf = isNum(el) ? String(el.value || '') : null;
+        if (savedIM === null) savedIM = el.hasAttribute('inputmode') ? el.getAttribute('inputmode') : '';
+        el.setAttribute('inputmode', 'none');            // garde le clavier système fermé
+        if (document.activeElement !== el) try { el.focus({ preventScroll: true }); } catch (e) {}
+        else if (TOUCH) { try { el.blur(); el.focus({ preventScroll: true }); } catch (e) {} }
+        var dec = k === 'dec' || (el.type === 'number' && el.step && el.step !== '1' && el.step !== 'any' ? true : k === 'dec');
+        var lbl = (el.getAttribute('aria-label') || el.placeholder || labelOf(el) || LAB[k] || 'Saisie').replace(/\s+/g, ' ').trim().slice(0, 40);
+        padEl = document.createElement('div'); padEl.id = 'ckp'; padEl.setAttribute('role', 'dialog'); padEl.setAttribute('aria-label', 'Pavé numérique');
+        padEl.innerHTML = '<div class="hd">🔢 <span></span><button type="button" data-k="kbd" title="Passer au clavier">⌨️ Clavier</button><button type="button" data-k="x" title="Fermer (Échap)">✕</button></div>'
+            + '<div class="scr" aria-live="polite"></div><div class="g">'
+            + ['7', '8', '9', 'BS', '4', '5', '6', 'C', '1', '2', '3', 'EN', (dec ? '.' : '00'), '0', (dec ? '00' : '-'), 'OK'].map(function (x) {
+                var t = { BS: '⌫', C: 'C', EN: '↵', OK: 'OK', '.': ',' }[x] || x, cl = x === 'OK' ? 'ok' : x === 'EN' ? 'en' : /BS|C/.test(x) ? 'fn' : '';
+                if (x === '-' && !(el.type === 'number' && (el.min === '' || +el.min < 0))) { cl += ' dis'; }
+                return '<button type="button" class="' + cl + '" data-k="' + x + '" aria-label="' + ({ BS: 'Effacer', C: 'Tout effacer', EN: 'Entrée', OK: 'Valider', '.': 'Virgule' }[x] || x) + '">' + t + '</button>';
+            }).join('') + '</div>';
+        padEl.querySelector('.hd span').textContent = lbl;
+        document.body.appendChild(padEl);
+        padEl.addEventListener('pointerdown', hold); padEl.addEventListener('mousedown', hold);
+        padEl.addEventListener('click', function (e) {
+            var b = e.target.closest('button'); if (!b || !cur) return; var x = b.getAttribute('data-k'), el2 = cur;
+            if (x === 'x') return closePad();
+            if (x === 'kbd') { var c = cfg(); if (c.prefs[kind(el2)] === 'pad') { delete c.prefs[kind(el2)]; save(c); } closePad(); useKeyboard(el2); return; }
+            if (x === 'BS') back(el2); else if (x === 'C') { setVal(el2, ''); buf = isNum(el2) ? '' : null; fire(el2, 'input', 'BS'); fire(el2, 'keyup', 'Backspace'); }
+            else if (x === 'EN') { fire(el2, 'keydown', 'Enter'); fire(el2, 'keypress', 'Enter'); fire(el2, 'keyup', 'Enter'); setTimeout(function () { if (cur === el2 && (!document.contains(el2) || el2.offsetParent === null)) closePad(); scr(); }, 60); }
+            else if (x === 'OK') { fire(el2, 'change'); closePad(); }
+            else if (x === '-') { var v = isNum(el2) && buf != null ? buf : String(el2.value || ''); var nv2 = v.charAt(0) === '-' ? v.slice(1) : '-' + v; if (isNum(el2)) numSet(el2, nv2); else setVal(el2, nv2); fire(el2, 'input', '-'); }
+            else insert(el2, x);
+            scr();
+        });
+        place(padEl, el, false); scr();
+    }
+    function closePad(silent) {
+        if (padEl) { padEl.remove(); padEl = null; }
+        if (cur) { if (savedIM) cur.setAttribute('inputmode', savedIM); else cur.removeAttribute('inputmode'); }
+        savedIM = null; cur = null; buf = null;
+    }
+    function useKeyboard(el) {
+        closeBar();
+        if (el.getAttribute('inputmode') === 'none') el.removeAttribute('inputmode');
+        var k = kind(el); if (!el.hasAttribute('inputmode') && TOUCH) { if (k === 'dec') el.setAttribute('inputmode', 'decimal'); else if (k === 'int' || k === 'pin') el.setAttribute('inputmode', 'numeric'); }
+        try { if (document.activeElement === el && TOUCH) { el.blur(); } el.focus(); } catch (e) {}
+    }
+
+    /* ── Barre de choix ── */
+    function closeBar() { clearTimeout(barT); if (barEl) { barEl.remove(); barEl = null; } }
+    var barAt = 0, barFor = null;
+    function showBar(el, k) {
+        css(); closeBar();
+        var rem = false;
+        barEl = document.createElement('div'); barEl.id = 'ckb'; barEl.setAttribute('role', 'toolbar'); barEl.setAttribute('aria-label', 'Mode de saisie');
+        barEl.innerHTML = '<button type="button" class="pad" data-a="pad" title="Ouvrir le pavé numérique">🔢 Pavé</button><button type="button" data-a="kbd" title="Utiliser le clavier">⌨️ Clavier</button>'
+            + '<button type="button" class="rem" data-a="rem" title="Retenir ce choix pour les ' + LAB[k] + '">📌 Retenir</button><button type="button" class="set" data-a="set" title="Réglages du choix de saisie">⚙️</button>';
+        document.body.appendChild(barEl); barAt = Date.now(); barFor = el;
+        barEl.addEventListener('pointerdown', hold); barEl.addEventListener('mousedown', hold);
+        barEl.addEventListener('click', function (e) {
+            var b = e.target.closest('button'); if (!b) return; var a = b.getAttribute('data-a'); clearTimeout(barT);
+            if (a === 'rem') { rem = !rem; b.classList.toggle('on', rem); b.textContent = rem ? '📌 Retenu' : '📌 Retenir'; return; }
+            if (a === 'set') return menu();
+            if (a === 'm') { var c = cfg(); var v = b.getAttribute('data-v'); if (v === 'forget') c.prefs = {}; else c.mode = v; save(c); closeBar(); toast(v === 'forget' ? 'Choix de saisie oubliés' : 'Réglage enregistré'); return; }
+            if (rem) { var c2 = cfg(); c2.prefs[k] = a; save(c2); toast('📌 Retenu : ' + (a === 'pad' ? 'pavé numérique' : 'clavier') + ' pour les ' + LAB[k] + ' (⚙️ pour changer)'); }
+            if (a === 'pad') openPad(el); else useKeyboard(el);
+        });
+        function menu() {
+            var c = cfg(), m = barEl.querySelector('.menu'); if (m) { m.remove(); return; }
+            m = document.createElement('div'); m.className = 'menu';
+            m.innerHTML = '<b>Proposer le choix Pavé / Clavier :</b>' + [['auto', 'Automatique (chiffres partout, textes sur tactile)'], ['numeric', 'Seulement sur les champs de chiffres'], ['touch', 'Seulement sur écran tactile'], ['never', 'Jamais']].map(function (o) { return '<button type="button" data-a="m" data-v="' + o[0] + '" class="' + (c.mode === o[0] ? 'on' : '') + '">' + (c.mode === o[0] ? '✓ ' : '') + o[1] + '</button>'; }).join('')
+                + '<button type="button" data-a="m" data-v="forget">🧹 Oublier mes choix retenus' + (Object.keys(c.prefs).length ? ' (' + Object.keys(c.prefs).length + ')' : '') + '</button>';
+            barEl.appendChild(m);
+        }
+        place(barEl, el, true);
+        barT = setTimeout(closeBar, 6000);
+    }
+    function toast(m) { try { if (typeof showScanToast === 'function') showScanToast(m, 'info'); } catch (e) {} }
+
+    /* ── Branchement global (délégation) ── */
+    function onFocus(e) {
+        var el = e.target;
+        if (padEl && (el === cur || padEl.contains(el))) return;
+        if (padEl) closePad();
+        var k = kind(el); if (!k || !offer(k)) { closeBar(); return; }
+        if (el.offsetParent === null && getComputedStyle(el).position !== 'fixed') return;
+        var p = cfg().prefs[k];
+        if (p === 'pad') return openPad(el);
+        if (p === 'kbd') return;
+        showBar(el, k);
+    }
+    // choix « pavé » retenu : on empêche le clavier système de s'ouvrir dès le toucher
+    document.addEventListener('pointerdown', function (e) {
+        var el = e.target;
+        if (padEl && !padEl.contains(el) && el !== cur) { if (!(barEl && barEl.contains(el))) closePad(); }
+        if (barEl && !barEl.contains(el) && el !== (document.activeElement)) closeBar();
+        if (!TOUCH || !(el instanceof HTMLInputElement)) return;
+        var k = kind(el); if (k && offer(k) && cfg().prefs[k] === 'pad' && el !== cur) { savedIM = el.hasAttribute('inputmode') ? el.getAttribute('inputmode') : ''; el.setAttribute('inputmode', 'none'); }
+    }, true);
+    document.addEventListener('focusin', onFocus, true);
+    document.addEventListener('click', function (e) { var el = e.target; if (el === document.activeElement && !padEl && !barEl && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA')) onFocus({ target: el }); }, true);
+    document.addEventListener('focusout', function (e) { if (e.target === cur) setTimeout(function () { if (cur && document.activeElement !== cur && !(padEl && padEl.contains(document.activeElement))) closePad(); }, 120); else { var was = e.target; setTimeout(function () { if (barEl && barFor === was && document.activeElement !== was) closeBar(); }, 150); } }, true);
+    document.addEventListener('keydown', function (e) {
+        if (e.key === 'Escape' && (padEl || barEl)) { e.stopPropagation(); e.preventDefault(); closePad(); closeBar(); return; }
+        if (barEl && e.target && e.target.tagName) closeBar();        // l'utilisateur tape au clavier : la barre s'efface
+        if (padEl && cur && e.target === cur) setTimeout(function () { if (isNum(cur)) buf = String(cur.value || ''); scr(); }, 0);     // clavier physique / douchette pendant que le pavé est ouvert
+    }, true);
+    // défilement / redimensionnement (clavier du téléphone, défilement auto vers le champ) : on repositionne au lieu de fermer
+    function keepBar() { if (!barEl) return; if (Date.now() - barAt < 900 || (barFor && document.activeElement === barFor)) { try { place(barEl, barFor, true); } catch (x) {} } else closeBar(); }
+    window.addEventListener('resize', function () { if (padEl && cur) place(padEl, cur, false); keepBar(); });
+    if (window.visualViewport) { var vvf = function () { if (padEl && cur && mob()) dock(padEl); }; visualViewport.addEventListener('resize', vvf); visualViewport.addEventListener('scroll', vvf); }
+    window.addEventListener('scroll', function () { if (padEl && cur) place(padEl, cur, false); keepBar(); }, true);
+    window.covoKeypad = { open: function (el) { openPad(el || document.activeElement); }, close: function () { closePad(); closeBar(); }, kind: kind, cfg: cfg, reset: function () { save({ mode: 'auto', prefs: {} }); } };
+})();
+</script>
+
+<script>
 /* 📊 COVO — mémorise quelles applis sont utilisées (jours d'utilisation, 30 derniers jours) pour précharger intelligemment celles qui servent vraiment (MAJ-60). Aucune donnée personnelle, reste sur l'appareil. */
 (function () {
     'use strict';
@@ -18602,13 +18839,13 @@ var QRCode;!function(){function a(a){this.mode=c.MODE_8BIT_BYTE,this.data=a,this
 
 <script>
 /* 📦 Version de l'application (ajoutée automatiquement à chaque mise à jour de la suite COVO)
-   • petite mention « v69 » en bas à gauche ; un clic affiche les détails
+   • petite mention « v70 » en bas à gauche ; un clic affiche les détails
    • la version utilisée sur cet appareil est notée (covo_app_versions) pour le rapport de COVO Pro
    • COVO Pro : rapport « 📦 Versions de la suite » (version en ligne de chaque satellite, nouveautés, mises à jour à faire) */
 (function () {
     'use strict';
     if (window.COVO_VERSION) return;
-    var ME = { app: 'gestion', name: 'Gestion Pro', v: '69', date: '2026-11-29', maj: 'MAJ-69' };
+    var ME = { app: 'gestion', name: 'Gestion Pro', v: '70', date: '2026-11-30', maj: 'MAJ-70' };
     window.COVO_VERSION = ME;
     var MAN = {};            // copie du manifeste au moment de la mise à jour (sert hors ligne)
     var URL_MAN = '../versions.json';
