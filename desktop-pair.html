@@ -17,7 +17,7 @@ small{display:block;text-align:center;color:#64748b;margin-top:14px;font-size:.7
 (function () {
     var h = new URLSearchParams(location.hash.slice(1)), port = +h.get('p'), nonce = h.get('n') || '';
     var bx = document.getElementById('bx');
-    if (!port || !/^[0-9a-f]{20,}$/.test(nonce)) { bx.innerHTML = '<div class="ic">💻</div><h1>Associer COVO Pro Windows</h1><p class="err">Ouvrez cette page depuis le logiciel COVO Pro pour Windows (Réglages Google Drive → « Associer avec Google Chrome »).</p>'; return; }
+    if (!/^[0-9a-f]{20,}$/.test(nonce) && !/[?&]copier\b/.test(location.search)) { bx.innerHTML = '<div class="ic">💻</div><h1>Associer COVO Pro Windows</h1><p class="err">Ouvrez cette page depuis le logiciel COVO Pro pour Windows (Réglages Google Drive → « Associer avec Google Chrome »).</p>'; return; }
     history.replaceState(null, '', location.pathname);           // le code d'appairage n'apparaît plus dans l'historique
     var SKIP = /sumup/i;                                            // la clé SumUp reste où elle est : jamais transmise
     function arr(k) { try { var v = JSON.parse(localStorage.getItem(k) || '[]'); return Array.isArray(v) ? v.length : (v && typeof v === 'object' ? Object.keys(v).length : 0); } catch (e) { return 0; } }
@@ -27,17 +27,27 @@ small{display:block;text-align:center;color:#64748b;margin-top:14px;font-size:.7
     var stats = [['Compte Google', email || '—'], ['Produits', arr('covo_products')], ['Ventes', arr('covo_sales')], ['Clients fidélité', arr('covo_loyalty')], ['Volume', (size / 1048576).toFixed(1) + ' Mo']];
     bx.innerHTML = '<div class="ic">🔗</div><h1>Associer COVO Pro Windows</h1><p>Le logiciel installé sur <b>ce PC</b> va récupérer votre compte Google et vos données COVO présentes dans Chrome.</p>'
         + '<ul>' + stats.map(function (s) { return '<li><span>' + s[0] + '</span><b>' + String(s[1]).replace(/[<>&]/g, '') + '</b></li>'; }).join('') + '</ul>'
-        + '<button class="go" id="all">✅ Associer avec mes données</button><button class="alt" id="acc">Associer seulement mon compte</button>'
+        + '<button class="go" id="all">✅ Associer avec mes données</button><button class="alt" id="acc">Associer seulement mon compte</button><button class="alt" id="cp">📋 Copier le code pour COVO Windows (secours)</button>'
         + '<small>Transfert direct vers le logiciel de ce PC (127.0.0.1), rien n’est envoyé sur Internet. La clé SumUp n’est pas transmise.</small>';
+    function payload(withData) { var ls = {}; if (withData) keys.forEach(function (k) { ls[k] = localStorage.getItem(k); }); return { ls: ls, email: email, origin: location.origin, at: Date.now() }; }
+    function b64(str) { var b = new TextEncoder().encode(str), s = '', i; for (i = 0; i < b.length; i += 0x8000) s += String.fromCharCode.apply(null, b.subarray(i, i + 0x8000)); return btoa(s); }
     function send(withData) {
-        var ls = {}; if (withData) keys.forEach(function (k) { ls[k] = localStorage.getItem(k); });
+        var ls = payload(withData).ls;
         var f = document.getElementById('f');
         f.action = 'http://127.0.0.1:' + port + '/pair';
         f.n.value = nonce; f.data.value = JSON.stringify({ ls: ls, email: email, origin: location.origin, at: Date.now() });
-        bx.innerHTML = '<div class="ic">⏳</div><h1>Association en cours…</h1>';
+        var st = document.getElementById('pst') || bx.appendChild(Object.assign(document.createElement('p'), { id: 'pst' }));
+        st.innerHTML = '⏳ Association en cours…';
         f.submit();
+        setTimeout(function () { st.innerHTML = 'Rien ne se passe ? Chrome bloque peut-être l’envoi direct : cliquez <b>« 📋 Copier le code pour COVO Windows »</b>, puis <b>« 📋 Coller »</b> dans le logiciel.'; }, 4000);
     }
     document.getElementById('all').onclick = function () { send(true); };
     document.getElementById('acc').onclick = function () { send(false); };
+    // Secours (si l'envoi direct est bloqué) : le code est copié, puis collé dans le logiciel avec « 📋 Coller »
+    document.getElementById('cp').onclick = function () {
+        var t = 'COVO-PAIR:' + b64(JSON.stringify(payload(true))), btn = this;
+        (navigator.clipboard ? navigator.clipboard.writeText(t) : Promise.reject()).then(function () { btn.textContent = '✅ Code copié — revenez dans COVO Pro et cliquez « 📋 Coller »'; })
+            .catch(function () { var ta = document.createElement('textarea'); ta.value = t; document.body.appendChild(ta); ta.select(); try { document.execCommand('copy'); btn.textContent = '✅ Code copié — revenez dans COVO Pro'; } catch (e) { btn.textContent = 'Copie impossible'; } ta.remove(); });
+    };
 })();
 </script></body></html>
