@@ -1065,7 +1065,7 @@ return tinf_uncompress;
 })();
 </script>
 <meta charset="UTF-8">
-<meta name="covo-version" content="v84 · 2026-12-01">
+<meta name="covo-version" content="v86 · 2026-12-01">
 <style id="covo-boot">body{visibility:hidden!important}html{background:#f4f6fb}html.covo-boot-dark{background:#0b1220}</style>
 <script>
 /* Ouverture sans « page compactée » : rien n'est affiché tant que la page n'a pas tous ses styles
@@ -11776,7 +11776,13 @@ body.dark-mode .cxui-kpi.main .v { color:#34d399; }
     function rd(k, d) { try { var v = JSON.parse(localStorage.getItem(k) || 'null'); return v == null ? d : v; } catch (e) { return d; } }
     function wr(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} }
     function APP() { return typeof window.cxRenderProducts === 'function' && typeof window.saveAll !== 'function' ? 'caisse' : 'covo'; }
-    function P() { try { return Array.isArray(products) ? products : []; } catch (e) { return []; } }
+    var ROLE = /\/caisse\//i.test(location.pathname) ? 'caisse' : /\/app\//i.test(location.pathname) ? 'covo' : 'sat';
+    var _lsP = null, _lsAt = 0;
+    function P() {
+        try { if (Array.isArray(products)) return products; } catch (e) {}
+        if (Date.now() - _lsAt > 2000) { _lsAt = Date.now(); try { _lsP = JSON.parse(localStorage.getItem('covo_products') || '[]') || []; } catch (e) { _lsP = []; } }
+        return _lsP || [];
+    }
     function user() { try { return currentUser || null; } catch (e) { return null; } }
     function uname() { var u = user(); return (u && (u.name || u.username)) || 'Caisse'; }
     function isAdm() { var u = user(); return !!(u && (u.role === 'admin' || u.role === 'manager' || u.isMaster || u.id === 'USR-MASTER')); }
@@ -11784,7 +11790,7 @@ body.dark-mode .cxui-kpi.main .v { color:#34d399; }
     function kg(p) { return p && p.unitType === 'kg'; }
     function fmt(p, v) { v = +v || 0; return kg(p) ? v.toFixed(3).replace('.', ',') + ' kg' : String(Math.round(v * 1000) / 1000).replace('.', ','); }
     function toast(m, t) { try { if (typeof showScanToast === 'function') return showScanToast(m, t || 'info'); } catch (e) {} }
-    function cfg() { var c = rd(CK, {}) || {}; return { blind: c.blind !== false, fix: c.fix !== false }; }
+    function cfg() { var c = rd(CK, {}) || {}; var n = parseInt(c.n, 10); return { on: c.on !== false, n: isNaN(n) ? 5 : Math.max(1, Math.min(200, n)), blind: c.blind !== false, fix: c.fix !== false }; }
     function isFree(p) { return !!(p && p.freeStock); }
     window.covoIsFreeStock = function (idOrP) { var p = idOrP && typeof idOrP === 'object' ? idOrP : P().filter(function (x) { return String(x.id) === String(idOrP); })[0]; return isFree(p); };
 
@@ -11838,18 +11844,26 @@ body.dark-mode .cxui-kpi.main .v { color:#34d399; }
     }
 
     /* ═════════ 📋 INVENTAIRE DU MATIN ═════════ */
-    function selection() { return P().filter(function (p) { return p && p.dailyInv && !isFree(p) && p.active !== false; }); }
+    // Tous les articles suivis en stock (hors « stock libre ») — ordre de tirage propre à chaque jour, identique sur tous les postes
+    function pool() { return P().filter(function (p) { return p && p.id != null && !isFree(p) && p.active !== false; }); }
+    function hash(str) { var h = 2166136261; for (var i = 0; i < str.length; i++) { h ^= str.charCodeAt(i); h = Math.imul(h, 16777619); } h ^= h >>> 16; h = Math.imul(h, 0x85ebca6b); h ^= h >>> 13; h = Math.imul(h, 0xc2b2ae35); h ^= h >>> 16; return h >>> 0; }
+    function order() { var t = today(); return pool().map(function (p) { return { p: p, h: hash(t + '|' + p.id) }; }).sort(function (a, b) { return a.h - b.h; }).map(function (x) { return x.p; }); }
+    function minN() { return Math.min(cfg().n, pool().length); }
+    function countedToday() { var t = today(); return pool().filter(function (p) { return p.dailyInvAt === t; }).length; }
+    // Tirage obligatoire du jour (minimum) puis lots suivants (« continuer l'inventaire »)
+    function selection() { return cfg().on ? order().slice(0, cfg().n) : []; }
+    function nextBatch() { var t = today(); return order().filter(function (p) { return p.dailyInvAt !== t; }).slice(0, cfg().n); }
     function logs() { var L = rd(LK, []); return Array.isArray(L) ? L : []; }
     function addLog(e) { var L = logs(); L.unshift(e); wr(LK, L.slice(0, 60)); }
     function doneToday() {
-        var t = today(), S = selection();
-        if (!S.length) return true;
+        var t = today();
+        if (!cfg().on || !pool().length) return true;
         if (rd(DK, '') === t) return true;
-        if (S.every(function (p) { return p.dailyInvAt === t; })) { wr(DK, t); return true; }
+        if (countedToday() >= minN()) { wr(DK, t); return true; }
         return false;
     }
     // L'ancien « inventaire aléatoire du jour » ne s'ouvre plus en plus de l'inventaire obligatoire
-    function muteRandom() { if (selection().length) { try { localStorage.setItem('covo_rndinv_done_' + new Date().toISOString().split('T')[0], '1'); } catch (e) {} } }
+    function muteRandom() { if (cfg().on) { try { localStorage.setItem('covo_rndinv_done_' + new Date().toISOString().split('T')[0], '1'); } catch (e) {} } }
     function visible(id) { var e = $(id); if (!e) return false; var s = getComputedStyle(e); return s.display !== 'none' && s.visibility !== 'hidden' && e.getClientRects().length > 0; }
     function ready() { return !!user() && !visible('cpa-ov') && !visible('login-splash') && !visible('login-pin') && !visible('login-screen') && !$('cvi') && !$('cpa-ov-open-dinv'); }
 
@@ -11916,19 +11930,20 @@ body.dark-mode .cxui-kpi.main .v { color:#34d399; }
     var S = null;
     function openInv(forced) {
         if ($('dinv')) return; css();
-        var t = today(), rows = selection().filter(function (p) { return forced === 'all' || p.dailyInvAt !== t; });
-        if (!rows.length) { wr(DK, t); return; }
+        var t = today(), rows;
+        if (forced === 'more') rows = nextBatch();
+        else { var need = minN() - countedToday(); rows = order().filter(function (p) { return p.dailyInvAt !== t; }).slice(0, Math.max(need, 0)); }
+        if (!rows.length) { if (forced === 'more') toast('✅ Tous les articles ont déjà été comptés aujourd’hui', 'success'); else wr(DK, t); return; }
         rows.sort(function (a, b) { return String(a.category || '').localeCompare(String(b.category || ''), 'fr') || String(a.name || '').localeCompare(String(b.name || ''), 'fr'); });
-        S = { rows: rows, v: {}, q: '', c: cfg(), mand: forced !== 'manual' && forced !== 'all' };
+        S = { rows: rows, v: {}, q: '', c: cfg(), mand: forced !== 'more' };
         var d = new Date(), date = d.toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long' });
         var o = document.createElement('div'); o.id = 'dinv'; o.setAttribute('role', 'dialog'); o.setAttribute('aria-modal', 'true'); o.setAttribute('aria-label', 'Inventaire du matin');
-        o.innerHTML = '<div class="bx"><div class="hd"><span class="ic">📋</span><span><b>Inventaire du matin</b><small>' + esc(date.charAt(0).toUpperCase() + date.slice(1)) + (S.mand ? ' · obligatoire avant d’ouvrir la caisse' : '') + '</small></span><span class="pg"><span id="dinv-n">0/' + rows.length + '</span><small>comptés</small></span></div>'
+        o.innerHTML = '<div class="bx"><div class="hd"><span class="ic">📋</span><span><b>' + (S.mand ? 'Inventaire aléatoire du jour' : 'Inventaire — articles suivants') + '</b><small>' + esc(date.charAt(0).toUpperCase() + date.slice(1)) + (S.mand ? ' · ' + rows.length + ' article' + (rows.length > 1 ? 's' : '') + ' tiré' + (rows.length > 1 ? 's' : '') + ' au hasard, à valider pour accéder au logiciel' : ' · ' + countedToday() + ' déjà compté' + (countedToday() > 1 ? 's' : '') + ' aujourd’hui') + '</small></span><span class="pg"><span id="dinv-n">0/' + rows.length + '</span><small>comptés</small></span></div>'
             + '<div class="bar"><i id="dinv-bar" style="width:0"></i></div>'
             + '<div class="sc"><input id="dinv-q" type="search" autocomplete="off" placeholder="📷 Scannez un article (+1) ou tapez son nom…" aria-label="Scanner ou chercher un article"></div>'
             + '<div class="msg" id="dinv-msg" role="status"></div>'
             + '<div class="ls" id="dinv-ls"></div>'
-            + '<div class="ft">' + (isAdm() ? '<button type="button" class="sec" data-a="set">⚙️ Articles</button>' + (S.mand ? '<button type="button" class="sec" data-a="skip" title="Administrateur : ne pas faire l’inventaire aujourd’hui">⏭️ Reporter</button>' : '') : '')
-            + (!S.mand ? '<button type="button" class="sec" data-a="close">Fermer</button>' : '')
+            + '<div class="ft">' + (!S.mand ? '<button type="button" class="sec" data-a="close">Fermer</button>' : '<span style="font-size:.76rem;color:var(--text-muted,#64748b);font-weight:700">🔒 Accès au logiciel après validation</span>')
             + '<button type="button" class="go" data-a="ok" id="dinv-ok">✅ Valider l’inventaire</button></div></div>';
         document.body.appendChild(o);
         drawRows(); progress();
@@ -11998,6 +12013,7 @@ body.dark-mode .cxui-kpi.main .v { color:#34d399; }
         if (a === 'ok') return validate();
         if (a === 'set') return openSettings();
         if (a === 'close' || a === 'open') return closeInv();
+        if (a === 'more') { closeInv(); return openInv('more'); }
         if (a === 'skip') {
             if (!confirm('Reporter l’inventaire du matin pour aujourd’hui ?\nIl sera redemandé demain matin.')) return;
             wr(DK, today()); addLog({ day: today(), at: new Date().toISOString(), by: uname(), app: APP() === 'caisse' ? 'Caisse Pro' : 'COVO Pro', n: 0, skipped: true, gaps: [] });
@@ -12047,7 +12063,8 @@ body.dark-mode .cxui-kpi.main .v { color:#34d399; }
         ls.innerHTML = '<h3>' + (G.length ? '⚠️ ' + G.length + ' écart' + (G.length > 1 ? 's' : '') + ' sur ' + n + ' article' + (n > 1 ? 's' : '') : '✅ Aucun écart : ' + n + ' article' + (n > 1 ? 's' : '') + ' conforme' + (n > 1 ? 's' : '')) + '</h3>'
             + G.map(function (g) { var d = +(g.cnt - g.sys).toFixed(3); return '<div class="g"><span>' + esc(g.name) + '</span><b style="color:' + (d > 0 ? '#b45309' : '#dc2626') + '">' + (g.kg ? g.sys.toFixed(3) : g.sys) + ' → ' + (g.kg ? g.cnt.toFixed(3) : g.cnt) + ' (' + (d > 0 ? '+' : '') + d + ')</b></div>'; }).join('')
             + (G.length ? '<p style="font-size:.82rem;color:var(--text-muted,#64748b);margin:10px 0 0">' + (S.c.fix && !refused ? '🔧 Le stock a été aligné sur votre comptage.' : refused ? '🔒 Certaines corrections sont réservées à un administrateur : les écarts sont notés pour contrôle.' : '📝 Écarts notés pour contrôle (le stock n’a pas été modifié).') + '</p>' : '');
-        o.querySelector('.ft').innerHTML = (G.length && !S.c.fix && isAdm() ? '<button type="button" class="sec" data-a="fix">🔧 Corriger le stock</button>' : '') + '<button type="button" class="go" data-a="open">🔓 Ouvrir la caisse</button>';
+        ls.insertAdjacentHTML('afterbegin', '<p style="margin:0 0 10px;font-weight:800;color:#0f766e">📋 ' + countedToday() + ' article' + (countedToday() > 1 ? 's' : '') + ' compté' + (countedToday() > 1 ? 's' : '') + ' aujourd’hui · minimum ' + minN() + ' atteint ✅</p>');
+        o.querySelector('.ft').innerHTML = (G.length && !S.c.fix && isAdm() ? '<button type="button" class="sec" data-a="fix">🔧 Corriger le stock</button>' : '') + '<button type="button" class="sec" data-a="more">➕ Continuer l’inventaire</button><button type="button" class="go" data-a="open">🔓 Accéder ' + (ROLE === 'caisse' ? 'à la caisse' : 'au logiciel') + '</button>';
         $('dinv-n').textContent = n + '/' + n; $('dinv-bar').style.width = '100%';
         setTimeout(function () { var g = o.querySelector('.go'); if (g) g.focus(); }, 30);
         toast('📋 Inventaire du matin validé', 'success'); syncTb();
@@ -12059,66 +12076,30 @@ body.dark-mode .cxui-kpi.main .v { color:#34d399; }
         var q = $('dinv-q') || o.querySelector('.go'); if (q) setTimeout(function () { q.focus(); }, 0);
     }, true);
 
-    /* ── Réglages : choix des articles (administrateur) ── */
-    var T = null;
+    /* ── Réglages (administrateur) : seulement les options — pas de choix d'articles ── */
     function openSettings() {
         if (!isAdm()) { toast('🔒 Réservé à un administrateur', 'warning'); return; }
         if ($('dinvs')) return; css();
-        var c = cfg(), cats = {};
-        P().forEach(function (p) { if (p.category) cats[p.category] = 1; });
-        T = { d: {}, f: {}, q: '', cat: '', show: '' };
-        P().forEach(function (p) { T.d[String(p.id)] = !!p.dailyInv; T.f[String(p.id)] = !!p.freeStock; });
-        var o = document.createElement('div'); o.id = 'dinvs'; o.setAttribute('role', 'dialog'); o.setAttribute('aria-label', 'Réglages de l’inventaire du matin');
-        o.innerHTML = '<div class="bx"><div class="hd" style="background:linear-gradient(135deg,#334155,#0f172a)"><span class="ic">⚙️</span><span><b>Inventaire du matin · Stock libre</b><small>Choisissez les articles à compter chaque matin, et ceux vendus sans contrôle de stock</small></span></div>'
-            + '<div class="sc"><input type="search" id="dinvs-q" placeholder="🔎 Chercher un article…"><select id="dinvs-cat"><option value="">Toutes catégories</option>' + Object.keys(cats).sort().map(function (k) { return '<option>' + esc(k) + '</option>'; }).join('') + '</select>'
-            + '<select id="dinvs-show"><option value="">Tous les articles</option><option value="d">📋 Inventaire du matin</option><option value="f">♾️ Stock libre</option></select></div>'
-            + '<div class="bk"><button type="button" data-b="d1">📋 Cocher les articles affichés</button><button type="button" data-b="d0">Décocher les articles affichés</button><span class="cnt" id="dinvs-cnt"></span></div>'
-            + '<div class="bk"><label><input type="checkbox" id="dinvs-blind"' + (c.blind ? ' checked' : '') + '> Comptage à l’aveugle (stock théorique caché)</label><label><input type="checkbox" id="dinvs-fix"' + (c.fix ? ' checked' : '') + '> Corriger le stock avec le comptage</label></div>'
-            + '<div class="ls" id="dinvs-ls"></div>'
+        var c = cfg(), o = document.createElement('div'); o.id = 'dinvs'; o.setAttribute('role', 'dialog'); o.setAttribute('aria-label', 'Réglages de l’inventaire aléatoire');
+        o.innerHTML = '<div class="bx" style="width:min(520px,100%)"><div class="hd" style="background:linear-gradient(135deg,#334155,#0f172a)"><span class="ic">⚙️</span><span><b>Inventaire aléatoire du jour</b><small>Articles tirés au hasard chaque jour parmi tout le stock</small></span></div>'
+            + '<div class="bk" style="flex-direction:column;align-items:stretch;gap:12px;padding:16px 18px">'
+            + '<label><input type="checkbox" id="dinvs-on"' + (c.on ? ' checked' : '') + '> <b>Obligatoire chaque jour</b> — l’accès au logiciel est bloqué tant qu’il n’est pas fait</label>'
+            + '<label>Minimum d’articles à compter par jour : <input type="number" id="dinvs-n" min="1" max="200" value="' + c.n + '" style="width:70px;height:34px;border-radius:8px;border:1.5px solid var(--border-color,#cbd5e1);text-align:center;font-weight:800;background:var(--input-bg,#fff);color:inherit"></label>'
+            + '<label><input type="checkbox" id="dinvs-blind"' + (c.blind ? ' checked' : '') + '> Comptage à l’aveugle (stock théorique caché)</label>'
+            + '<label><input type="checkbox" id="dinvs-fix"' + (c.fix ? ' checked' : '') + '> Corriger le stock avec le comptage</label></div>'
             + '<div class="ft"><button type="button" class="sec" data-b="log">🕓 Derniers inventaires</button><button type="button" class="sec" data-b="x">Annuler</button><button type="button" class="go" data-b="save">💾 Enregistrer</button></div></div>';
         document.body.appendChild(o);
-        $('dinvs-q').addEventListener('input', function () { T.q = this.value; draw(); });
-        $('dinvs-cat').addEventListener('change', function () { T.cat = this.value; draw(); });
-        $('dinvs-show').addEventListener('change', function () { T.show = this.value; draw(); });
         o.addEventListener('click', function (e) {
             if (e.target === o) return;
-            var b = e.target.closest('button'); if (!b) return;
-            var k = b.getAttribute('data-k'), id = b.getAttribute('data-i');
-            if (k) { var M = k === 'd' ? T.d : T.f; M[id] = !M[id]; if (k === 'f' && T.f[id]) T.d[id] = false; draw(); return; }
-            var a = b.getAttribute('data-b');
-            if (a === 'd1' || a === 'd0') { shown().forEach(function (p) { if (!T.f[String(p.id)]) T.d[String(p.id)] = a === 'd1'; }); draw(); }
-            else if (a === 'x') o.remove();
+            var b = e.target.closest('button'); if (!b) return; var a = b.getAttribute('data-b');
+            if (a === 'x') o.remove();
             else if (a === 'log') showLog();
             else if (a === 'save') {
-                wr(CK, { blind: $('dinvs-blind').checked, fix: $('dinvs-fix').checked });
-                var nd = 0, nf = 0;
-                commit(function (p) { var id = String(p.id); if (!(id in T.d)) return; p.dailyInv = !!T.d[id] || undefined; p.freeStock = !!T.f[id] || undefined; if (!p.dailyInv) delete p.dailyInv; if (!p.freeStock) delete p.freeStock; if (p.dailyInv) nd++; if (p.freeStock) nf++; });
-                o.remove(); toast('💾 Inventaire du matin : ' + nd + ' article(s) · Stock libre : ' + nf + ' article(s)', 'success');
-                if (S) { var keep = S.mand; closeInv(); if (keep) setTimeout(check, 300); } else muteRandom();
-                syncTb();
+                wr(CK, { on: $('dinvs-on').checked, n: parseInt($('dinvs-n').value, 10) || 5, blind: $('dinvs-blind').checked, fix: $('dinvs-fix').checked });
+                o.remove(); var cc = cfg(); toast(cc.on ? '💾 Inventaire aléatoire : minimum ' + cc.n + ' article(s) par jour' : '💾 Inventaire aléatoire désactivé', 'success');
+                muteRandom(); syncTb(); setTimeout(check, 300);
             }
         });
-        draw(); setTimeout(function () { $('dinvs-q').focus(); }, 50);
-    }
-    function shown() {
-        var nq = norm(T.q);
-        return P().filter(function (p) {
-            var id = String(p.id);
-            if (T.cat && p.category !== T.cat) return false;
-            if (T.show === 'd' && !T.d[id]) return false; if (T.show === 'f' && !T.f[id]) return false;
-            return !nq || norm(p.name + ' ' + (p.category || '') + ' ' + (p.barcode || '')).indexOf(nq) >= 0;
-        }).sort(function (a, b) { return String(a.name || '').localeCompare(String(b.name || ''), 'fr'); });
-    }
-    function draw() {
-        var L = shown(), MAX = 300, box = $('dinvs-ls');
-        box.innerHTML = L.slice(0, MAX).map(function (p) {
-            var id = esc(p.id), d = T.d[String(p.id)], f = T.f[String(p.id)];
-            return '<div class="r">' + thumb(p) + '<span class="nm"><b>' + esc(p.name) + '</b><small>' + esc(p.category || '—') + ' · stock ' + (f ? 'libre' : fmt(p, p.stock)) + (p.active === false ? ' · inactif' : '') + '</small></span>'
-                + '<span class="tg"><button type="button" data-k="d" data-i="' + id + '" class="' + (d ? 'on' : '') + '"' + (f ? ' disabled title="Un article en stock libre n’a pas de stock à compter"' : '') + ' aria-pressed="' + !!d + '">📋 Matin</button>'
-                + '<button type="button" data-k="f" data-i="' + id + '" class="' + (f ? 'on' : '') + '" aria-pressed="' + !!f + '" title="Ajouté au panier sans vérifier le stock">♾️ Stock libre</button></span></div>';
-        }).join('') + (L.length > MAX ? '<div style="padding:12px;text-align:center;font-size:.8rem;color:var(--text-muted,#64748b)">' + (L.length - MAX) + ' autres articles : affinez la recherche (les boutons « Cocher » s’appliquent à tous les ' + L.length + ').</div>' : '') + (L.length ? '' : '<div style="padding:24px;text-align:center;color:var(--text-muted,#64748b)">Aucun article.</div>');
-        var nd = 0, nf = 0; Object.keys(T.d).forEach(function (k) { if (T.d[k] && !T.f[k]) nd++; if (T.f[k]) nf++; });
-        $('dinvs-cnt').textContent = '📋 ' + nd + ' au matin · ♾️ ' + nf + ' libre' + (nf > 1 ? 's' : '');
     }
     function showLog() {
         var L = logs().slice(0, 30);
@@ -12128,8 +12109,8 @@ body.dark-mode .cxui-kpi.main .v { color:#34d399; }
     /* ── Boîte à outils (onglet ⚙️ Réglages) ── */
     function syncTb() {
         var box = document.querySelector('#covo-toolbox .tb-dinv'); if (!box) return;
-        var n = selection().length, f = 0; P().forEach(function (p) { if (isFree(p)) f++; });
-        box.querySelector('.st').innerHTML = n ? '<b>' + n + '</b> article' + (n > 1 ? 's' : '') + ' à compter chaque matin · ' + (doneToday() ? '✅ fait aujourd’hui' : '⏳ à faire') + (f ? ' · ♾️ ' + f + ' en stock libre' : '') : 'Désactivé : aucun article choisi.' + (f ? ' ♾️ ' + f + ' en stock libre.' : '');
+        var c = cfg(), k = countedToday();
+        box.querySelector('.st').innerHTML = c.on ? '<b>' + k + '</b> compté' + (k > 1 ? 's' : '') + ' aujourd’hui · minimum ' + minN() + ' · ' + (doneToday() ? '✅ fait' : '⏳ à faire') : 'Désactivé.';
         var set = box.querySelector('[data-di=set]'); if (set) set.style.display = isAdm() ? '' : 'none';
     }
     function tbUI() {
@@ -12137,14 +12118,13 @@ body.dark-mode .cxui-kpi.main .v { color:#34d399; }
         if (!pane.querySelector('.tb-dinv')) {
             css();
             var d = document.createElement('div'); d.className = 'tb-sec tb-dinv';
-            d.innerHTML = '<div class="tb-inp-h">📋 Inventaire du matin</div><div class="st"></div><div class="row"><button type="button" data-di="go">▶️ Compter maintenant</button><button type="button" data-di="set">⚙️ Articles · stock libre</button></div>';
+            d.innerHTML = '<div class="tb-inp-h">📋 Inventaire aléatoire</div><div class="st"></div><div class="row"><button type="button" data-di="go">▶️ Continuer l’inventaire</button><button type="button" data-di="set">⚙️ Réglages</button></div>';
             pane.insertBefore(d, pane.querySelector('.tb-ft'));
             d.addEventListener('mousedown', function (e) { if (e.target.closest('button')) e.preventDefault(); });
             d.addEventListener('click', function (e) {
                 var b = e.target.closest('[data-di]'); if (!b) return; e.stopPropagation();
                 if (b.getAttribute('data-di') === 'set') return openSettings();
-                if (!selection().length) { if (isAdm()) openSettings(); else toast('Aucun article choisi pour l’inventaire du matin', 'info'); return; }
-                openInv(doneToday() ? 'all' : 'manual');
+                openInv(doneToday() ? 'more' : undefined);
             });
         }
         syncTb();
@@ -12159,13 +12139,11 @@ body.dark-mode .cxui-kpi.main .v { color:#34d399; }
                 var anc = $('pem-stock-wrap') || ($('pem-stock') && $('pem-stock').parentNode) || ($('edit-stock') && $('edit-stock').parentNode); if (!anc) return; css();
                 var box = $('dinv-pem'); if (!box || box.previousSibling !== anc) { if (box) box.remove(); box = document.createElement('div'); box.id = 'dinv-pem'; box.className = 'dinv-pem'; anc.parentNode.insertBefore(box, anc.nextSibling); }
                 var p = P().filter(function (x) { return String(x.id) === String(id); })[0]; if (!p) return;
-                box.innerHTML = '<label><input type="checkbox" data-pk="freeStock"' + (p.freeStock ? ' checked' : '') + '><span>♾️ Stock libre<small>Ajouté au panier sans vérifier le stock ; la vente ne décompte rien.</small></span></label>'
-                    + '<label><input type="checkbox" data-pk="dailyInv"' + (p.dailyInv && !p.freeStock ? ' checked' : '') + (p.freeStock ? ' disabled' : '') + '><span>📋 Inventaire du matin<small>À compter chaque jour avant d’ouvrir la caisse.</small></span></label>';
+                box.innerHTML = '<label><input type="checkbox" data-pk="freeStock"' + (p.freeStock ? ' checked' : '') + '><span>♾️ Stock libre<small>Ajouté au panier sans vérifier le stock ; la vente ne décompte rien.</small></span></label>';
                 box.onchange = function (e) {
                     var k = e.target.getAttribute('data-pk'); if (!k) return; var on = e.target.checked;
-                    commit(function (q) { if (String(q.id) !== String(id)) return; if (on) q[k] = true; else delete q[k]; if (k === 'freeStock' && on) delete q.dailyInv; });
-                    var dd = box.querySelector('[data-pk=dailyInv]'); if (k === 'freeStock' && dd) { dd.disabled = on; if (on) dd.checked = false; }
-                    toast(k === 'freeStock' ? (on ? '♾️ Stock libre activé' : 'Stock contrôlé à nouveau') : (on ? '📋 Ajouté à l’inventaire du matin' : 'Retiré de l’inventaire du matin'), 'success'); syncTb();
+                    commit(function (q) { if (String(q.id) !== String(id)) return; if (on) q[k] = true; else delete q[k]; });
+                    toast(on ? '♾️ Stock libre activé' : 'Stock contrôlé à nouveau', 'success'); syncTb();
                 };
             }, 80);
             return r;
@@ -12173,12 +12151,32 @@ body.dark-mode .cxui-kpi.main .v { color:#34d399; }
     }
 
     /* ── Démarrage ── */
+    // Autres plateformes (Gestion, Finances, Historique…) : bloquées tant que l'inventaire du jour n'est pas validé
+    function satLock() {
+        var o = $('dinv-lock');
+        if (doneToday()) { if (o) { o.remove(); toast('📋 Inventaire du jour validé : accès ouvert', 'success'); } return; }
+        if (o) return; css();
+        o = document.createElement('div'); o.id = 'dinv-lock'; o.setAttribute('role', 'alertdialog'); o.setAttribute('aria-modal', 'true');
+        o.style.cssText = 'position:fixed;inset:0;z-index:2147482900;background:rgba(15,23,42,.82);backdrop-filter:blur(8px);display:flex;align-items:center;justify-content:center;padding:16px;font-family:inherit';
+        o.innerHTML = '<div class="bx" style="width:min(440px,100%);background:var(--bg-card,#fff);color:var(--text-main,#0f172a);border-radius:22px;overflow:hidden;box-shadow:0 30px 80px rgba(0,0,0,.45);text-align:center">'
+            + '<div style="padding:22px;background:linear-gradient(135deg,#0f766e,#134e4a);color:#fff"><div style="font-size:2.2rem">🔒</div><b style="font-size:1.12rem">Inventaire aléatoire du jour à faire</b></div>'
+            + '<div style="padding:18px 20px;font-size:.92rem;line-height:1.45">Avant d’accéder à cette plateforme, comptez les <b>' + minN() + ' articles</b> tirés au hasard aujourd’hui (' + countedToday() + ' déjà compté' + (countedToday() > 1 ? 's' : '') + ').'
+            + '<div style="display:flex;gap:8px;margin-top:16px"><button type="button" data-go="caisse" style="flex:1;border:none;border-radius:12px;padding:13px;font-weight:900;cursor:pointer;color:#fff;background:linear-gradient(135deg,#14b8a6,#0f766e)">🛒 Caisse Pro</button><button type="button" data-go="app" style="flex:1;border:none;border-radius:12px;padding:13px;font-weight:900;cursor:pointer;background:rgba(100,116,139,.14);color:inherit">📦 COVO Pro</button></div>'
+            + '<div style="font-size:.74rem;color:var(--text-muted,#64748b);margin-top:10px">Cette page s’ouvrira toute seule dès l’inventaire validé.</div></div></div>';
+        document.body.appendChild(o);
+        o.addEventListener('click', function (e) {
+            var b = e.target.closest('[data-go]'); if (!b) return; var f = b.getAttribute('data-go');
+            try { if (window.covoDesktop && window.covoDesktop.openApp) return window.covoDesktop.openApp(f); } catch (x) {}
+            window.open(new URL('../' + f + '/', location.href).href, '_blank');
+        });
+    }
     function check() {
         muteRandom();
+        if (ROLE === 'sat') { _lsAt = 0; return satLock(); }
         if ($('dinv') || $('dinvs') || doneToday() || !ready()) return;
         openInv();
     }
-    window.covoDailyInventory = { open: function () { openInv(doneToday() ? 'all' : 'manual'); }, settings: openSettings, check: check, done: doneToday, log: logs, selection: selection };
+    window.covoDailyInventory = { open: function () { openInv(doneToday() ? 'more' : undefined); }, settings: openSettings, check: check, done: doneToday, log: logs, selection: selection };
     function boot() {
         observe(); wrapSale(); wrapEdit(); muteRandom();
         var n0 = 0, iv = setInterval(function () { wrapSale(); wrapEdit(); tbUI(); refreshFree(); if (++n0 > 40) clearInterval(iv); }, 500);
@@ -12206,13 +12204,13 @@ body.dark-mode .cxui-kpi.main .v { color:#34d399; }
 
 <script>
 /* 📦 Version de l'application (ajoutée automatiquement à chaque mise à jour de la suite COVO)
-   • petite mention « v84 » en bas à gauche ; un clic affiche les détails
+   • petite mention « v86 » en bas à gauche ; un clic affiche les détails
    • la version utilisée sur cet appareil est notée (covo_app_versions) pour le rapport de COVO Pro
    • COVO Pro : rapport « 📦 Versions de la suite » (version en ligne de chaque satellite, nouveautés, mises à jour à faire) */
 (function () {
     'use strict';
     if (window.COVO_VERSION) return;
-    var ME = { app: 'caisse', name: 'Caisse Pro', v: '84', date: '2026-12-01', maj: 'MAJ-84' };
+    var ME = { app: 'caisse', name: 'Caisse Pro', v: '86', date: '2026-12-01', maj: 'MAJ-86' };
     window.COVO_VERSION = ME;
     var MAN = {};            // copie du manifeste au moment de la mise à jour (sert hors ligne)
     var URL_MAN = '../versions.json';
