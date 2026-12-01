@@ -1065,7 +1065,7 @@ return tinf_uncompress;
 })();
 </script>
 <meta charset="UTF-8">
-<meta name="covo-version" content="v83 · 2026-11-30">
+<meta name="covo-version" content="v84 · 2026-12-01">
 <style id="covo-boot">body{visibility:hidden!important}html{background:#f4f6fb}html.covo-boot-dark{background:#0b1220}</style>
 <script>
 /* Ouverture sans « page compactée » : rien n'est affiché tant que la page n'a pas tous ses styles
@@ -8132,7 +8132,7 @@ body.dark-mode .cxui-kpi.main .v { color:#34d399; }
         var kg = it.unitType === 'kg';
         v = kg ? Math.round((parseFloat(v) || 0) * 1000) / 1000 : Math.round(parseFloat(v) || 0);
         if (v <= 0) { window.cxRemoveFromCart(idx); return; }
-        var p = typeof cxFindProduct === 'function' ? cxFindProduct(it.id) : null, stock = p ? (+p.stock || 0) : Infinity;
+        var p = typeof cxFindProduct === 'function' ? cxFindProduct(it.id) : null, stock = p ? (p.freeStock ? Infinity : (+p.stock || 0)) : Infinity;
         var need = (typeof cxStockNeed === 'function' ? cxStockNeed(it.id) : 0) + (v - it.quantity);
         if (v > it.quantity && need > stock + 1e-9) { toast('⚠️ Stock insuffisant (' + (kg ? stock.toFixed(3) + ' kg' : stock + ' u.') + ' dispo)', 'info'); window.cxRenderCart(); return; }
         it.quantity = v; lastIdx = idx;
@@ -11131,12 +11131,14 @@ body.dark-mode .cxui-kpi.main .v { color:#34d399; }
     function mark(id) { C().forEach(function (l) { if (String(l.id) === String(id) && !l._resv) l._oos = true; }); }
     function lacks(p, need) { var st = +p.stock || 0; return st <= 0 || inCart(p.id) + need > st + 1e-9; }
     var forceKg = null;
+    function free(p) { return !!(p && p.freeStock); }   // ♾️ stock libre (MAJ-84) : jamais de contrôle
     function wrap(name, make) { var o = window[name]; if (typeof o !== 'function' || o._oos) return; var w = make(o); w._oos = true; window[name] = w; }
     function install() {
         if (IS_CX) {
             wrap('cxAddToCart', function (o) { return function (id) {
                 var p = find(id); if (!p) return o.apply(this, arguments);
                 var kg = p.unitType === 'kg', self = this, args = arguments;
+                if (free(p)) { if (kg) forceKg = 'free:' + p.id; return withStock(p, function () { return o.apply(self, args); }); }
                 if (!lacks(p, kg ? 0.001 : 1)) { if (!forcing) forceKg = null; return o.apply(self, args); }
                 ask(p, function () {
                     if (kg) { forceKg = String(p.id); withStock(p, function () { o.apply(self, args); }); var inf = $('cx-kg-product-info'); if (inf) inf.textContent = '⚠️ Hors stock — vente sur commande · ' + (+p.pricePerKg || 0).toFixed(2) + ' €/kg'; return; }
@@ -11145,11 +11147,13 @@ body.dark-mode .cxui-kpi.main .v { color:#34d399; }
             }; });
             wrap('cxConfirmKgAdd', function (o) { return function () {
                 var id = window._cxKgProductId, p = find(id);
+                if (free(p)) { var self0 = this, a0 = arguments; return withStock(p, function () { return o.apply(self0, a0); }); }
                 if (p && forceKg === String(p.id)) { var r = withStock(p, function () { return o.apply(this, arguments); }); if (!$('cx-kg-modal') || $('cx-kg-modal').style.display === 'none') { forceKg = null; mark(p.id); refresh(); } return r; }
                 return o.apply(this, arguments);
             }; });
             wrap('cxChangeQty', function (o) { return function (idx, delta) {
                 var l = C()[idx], p = l && find(l.id);
+                if (l && free(p)) return withStock(p, function () { return o(idx, delta); });
                 if (l && p && delta > 0 && l._oos) return withStock(p, function () { return o(idx, delta); });
                 if (l && p && delta > 0 && lacks(p, l.unitType === 'kg' ? 0.1 : 1)) { ask(p, function () { withStock(p, function () { o(idx, delta); }); mark(p.id); refresh(); }); return; }
                 return o.apply(this, arguments);
@@ -11159,6 +11163,7 @@ body.dark-mode .cxui-kpi.main .v { color:#34d399; }
             wrap('addToCart', function (o) { return function (id) {
                 var p = find(id); if (!p) return o.apply(this, arguments);
                 var kg = p.unitType === 'kg', self = this, args = arguments;
+                if (free(p)) { if (kg) forceKg = 'free:' + p.id; return withStock(p, function () { return o.apply(self, args); }); }
                 if (!lacks(p, kg ? 0.1 : 1)) { if (!forcing) forceKg = null; return o.apply(self, args); }
                 ask(p, function () {
                     if (kg) { forceKg = String(p.id); withStock(p, function () { o.apply(self, args); }); return; }
@@ -11167,11 +11172,13 @@ body.dark-mode .cxui-kpi.main .v { color:#34d399; }
             }; });
             wrap('confirmKgModal', function (o) { return function () {
                 var p = null; try { p = find(kgModalProductId); } catch (e) {}
+                if (free(p)) { var self1 = this, a1 = arguments; return withStock(p, function () { return o.apply(self1, a1); }); }
                 if (p && forceKg === String(p.id)) { var r = withStock(p, function () { return o.apply(this, arguments); }); forceKg = null; mark(p.id); refresh(); return r; }
                 return o.apply(this, arguments);
             }; });
             wrap('updateCartQuantity', function (o) { return function (id, delta) {
                 var l = C().filter(function (x) { return String(x.id) === String(id); })[0], p = find(id);
+                if (l && free(p)) return withStock(p, function () { return o(id, delta); });
                 if (l && p && delta > 0 && l._oos) return withStock(p, function () { return o(id, delta); });
                 if (l && p && delta > 0 && lacks(p, l.unitType === 'kg' ? 0.1 : 1)) { ask(p, function () { withStock(p, function () { o(id, delta); }); mark(p.id); refresh(); }); return; }
                 return o.apply(this, arguments);
@@ -11753,6 +11760,436 @@ body.dark-mode .cxui-kpi.main .v { color:#34d399; }
 </script>
 
 <script>
+/* 📋 COVO Pro + Caisse Pro — inventaire du matin obligatoire + articles « stock libre » (MAJ-84)
+   • Chaque jour, avant d'ouvrir la caisse : comptage obligatoire des articles choisis (case « 📋 Inventaire du matin »).
+     Une fois validé, il n'est plus demandé de la journée (même après redémarrage, même sur un autre poste :
+     la date du comptage est enregistrée sur chaque article et synchronisée). Le lendemain, il est redemandé.
+   • Articles « ♾️ Stock libre » : ajoutés au panier sans vérification de disponibilité, sans fenêtre « rupture »,
+     et la vente ne décompte pas de stock. Ils sont exclus de l'inventaire.
+   • Réglages (administrateur) : boîte à outils → ⚙️ Réglages → « Inventaire du matin », ou fiche article (COVO Pro). */
+(function () {
+    'use strict';
+    if (window._covoDailyInv) return; window._covoDailyInv = true;
+    var CK = 'covo_dinv_cfg', DK = 'covo_dinv_done', LK = 'covo_dinv_log';
+    function $(id) { return document.getElementById(id); }
+    function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
+    function rd(k, d) { try { var v = JSON.parse(localStorage.getItem(k) || 'null'); return v == null ? d : v; } catch (e) { return d; } }
+    function wr(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} }
+    function APP() { return typeof window.cxRenderProducts === 'function' && typeof window.saveAll !== 'function' ? 'caisse' : 'covo'; }
+    function P() { try { return Array.isArray(products) ? products : []; } catch (e) { return []; } }
+    function user() { try { return currentUser || null; } catch (e) { return null; } }
+    function uname() { var u = user(); return (u && (u.name || u.username)) || 'Caisse'; }
+    function isAdm() { var u = user(); return !!(u && (u.role === 'admin' || u.role === 'manager' || u.isMaster || u.id === 'USR-MASTER')); }
+    function today() { var d = new Date(); return d.getFullYear() + '-' + ('0' + (d.getMonth() + 1)).slice(-2) + '-' + ('0' + d.getDate()).slice(-2); }
+    function kg(p) { return p && p.unitType === 'kg'; }
+    function fmt(p, v) { v = +v || 0; return kg(p) ? v.toFixed(3).replace('.', ',') + ' kg' : String(Math.round(v * 1000) / 1000).replace('.', ','); }
+    function toast(m, t) { try { if (typeof showScanToast === 'function') return showScanToast(m, t || 'info'); } catch (e) {} }
+    function cfg() { var c = rd(CK, {}) || {}; return { blind: c.blind !== false, fix: c.fix !== false }; }
+    function isFree(p) { return !!(p && p.freeStock); }
+    window.covoIsFreeStock = function (idOrP) { var p = idOrP && typeof idOrP === 'object' ? idOrP : P().filter(function (x) { return String(x.id) === String(idOrP); })[0]; return isFree(p); };
+
+    /* ═════════ ♾️ STOCK LIBRE ═════════ */
+    // 1) La vente ne décompte pas le stock d'un article « stock libre »
+    function wrapSale() {
+        var o = window.cxApplyStockChanges;
+        if (typeof o === 'function' && !o._dinv) {
+            var w = function (saleCart, saleId) {
+                var L = Array.isArray(saleCart) ? saleCart.filter(function (it) { return !window.covoIsFreeStock(it.id); }) : saleCart;
+                return o.call(this, L, saleId);
+            }; w._dinv = true; window.cxApplyStockChanges = w;
+        }
+        var lg = window._logStockChange;
+        if (typeof lg === 'function' && !lg._dinv) {
+            var w2 = function (p, before, after, type) {
+                if (isFree(p) && !/^(manual|inventaire|appro|defect)$/i.test(String(type || ''))) { try { p.stock = before; } catch (e) {} return; }
+                return lg.apply(this, arguments);
+            }; w2._dinv = true; window._logStockChange = w2;
+        }
+    }
+    // 2) Affichage : plus de « Rupture / Épuisé / Stock bas » pour ces articles
+    var FREE_IDS = {}, freeN = 0;
+    function refreshFree() { FREE_IDS = {}; freeN = 0; P().forEach(function (p) { if (isFree(p)) { FREE_IDS[String(p.id)] = 1; freeN++; } }); }
+    function fixCard(el) {
+        var card = el.classList.contains('card') ? el : (el.closest('.card,.product-card,.it,.tb-row,li') || el);
+        if (card._dinvFix) return; card._dinvFix = true;
+        card.classList.remove('out-of-stock');
+        card.querySelectorAll('.out-badge,.low-stock-badge').forEach(function (b) { b.remove(); });
+        card.querySelectorAll('.cx-card-stock,small.no,small.lo,small.ok,p').forEach(function (s) {
+            if (/^\s*(Stock|Rupture)/i.test(s.textContent || '') && s.children.length < 2) { s.className = s.className.replace(/\b(low|no|lo)\b/g, 'ok'); s.style.color = '#0d9488'; s.textContent = '♾️ Stock libre'; }
+        });
+        card.querySelectorAll('.pz-stock .pz-pill').forEach(function (b) { b.classList.remove('out', 'low', 'warn'); b.style.cssText += ';background:rgba(13,148,136,.12);color:#0f766e;border-color:rgba(13,148,136,.35)'; b.textContent = '♾️ Stock libre'; });
+        card.querySelectorAll('.btn-buy,.ad,[data-tbadd]').forEach(function (b) { b.disabled = false; b.classList.remove('oos'); if (/HORS STOCK|ÉPUISÉ/.test(b.textContent)) b.textContent = '🛒 AJOUTER'; b.title = 'Ajouter au panier (stock libre)'; });
+    }
+    var fixQ = 0;
+    function fixAll() {
+        fixQ = 0; if (!freeN) return;
+        document.querySelectorAll('[data-pid],[data-tbadd]').forEach(function (el) {
+            var id = el.getAttribute('data-pid') || el.getAttribute('data-tbadd');
+            if (FREE_IDS[String(id)]) fixCard(el);
+        });
+    }
+    function schedFix() { if (!fixQ) fixQ = requestAnimationFrame(fixAll); }
+    function observe() {
+        refreshFree();
+        if (observe._mo) return;
+        observe._mo = new MutationObserver(function (ms) { if (!freeN) return; for (var i = 0; i < ms.length; i++) if (ms[i].addedNodes.length) { schedFix(); return; } });
+        observe._mo.observe(document.body, { childList: true, subtree: true });
+        schedFix();
+    }
+
+    /* ═════════ 📋 INVENTAIRE DU MATIN ═════════ */
+    function selection() { return P().filter(function (p) { return p && p.dailyInv && !isFree(p) && p.active !== false; }); }
+    function logs() { var L = rd(LK, []); return Array.isArray(L) ? L : []; }
+    function addLog(e) { var L = logs(); L.unshift(e); wr(LK, L.slice(0, 60)); }
+    function doneToday() {
+        var t = today(), S = selection();
+        if (!S.length) return true;
+        if (rd(DK, '') === t) return true;
+        if (S.every(function (p) { return p.dailyInvAt === t; })) { wr(DK, t); return true; }
+        return false;
+    }
+    // L'ancien « inventaire aléatoire du jour » ne s'ouvre plus en plus de l'inventaire obligatoire
+    function muteRandom() { if (selection().length) { try { localStorage.setItem('covo_rndinv_done_' + new Date().toISOString().split('T')[0], '1'); } catch (e) {} } }
+    function visible(id) { var e = $(id); if (!e) return false; var s = getComputedStyle(e); return s.display !== 'none' && s.visibility !== 'hidden' && e.getClientRects().length > 0; }
+    function ready() { return !!user() && !visible('cpa-ov') && !visible('login-splash') && !visible('login-pin') && !visible('login-screen') && !$('cvi') && !$('cpa-ov-open-dinv'); }
+
+    // Enregistre des changements sur les articles (mémoire + base partagée + synchro)
+    function commit(fn) {
+        var t = today();
+        if (APP() === 'covo' && typeof saveAll === 'function') {
+            P().forEach(function (p) { fn(p, true); });
+            try { saveAll(); } catch (e) {}
+            try { if (typeof renderProducts === 'function') renderProducts(); } catch (e) {}
+            try { if (typeof window._gdTriggerAutoSave === 'function') window._gdTriggerAutoSave(); } catch (e) {}
+        } else {
+            var L = []; try { L = JSON.parse(localStorage.getItem('covo_products') || '[]') || []; } catch (e) {}
+            L.forEach(function (p) { fn(p, false); });
+            localStorage.setItem('covo_products', JSON.stringify(L));
+            try { if (typeof cxLoadProducts === 'function') cxLoadProducts(); } catch (e) {}
+            try { if (typeof cxRenderProducts === 'function') cxRenderProducts(); } catch (e) {}
+            try { if (typeof cpDriveMarkDirty === 'function') cpDriveMarkDirty(); else if (typeof window._gdTriggerAutoSave === 'function') window._gdTriggerAutoSave(); } catch (e) {}
+        }
+        refreshFree(); schedFix(); t = t;
+    }
+
+    var CSS = ''
+        + '#dinv{position:fixed;inset:0;z-index:2147482900;background:rgba(15,23,42,.72);backdrop-filter:blur(6px);display:flex;align-items:center;justify-content:center;padding:14px;font-family:inherit}'
+        + '#dinv .bx,#dinvs .bx{width:min(760px,100%);max-height:calc(100vh - 28px);display:flex;flex-direction:column;background:var(--bg-card,#fff);color:var(--text-main,#0f172a);border-radius:22px;overflow:hidden;box-shadow:0 30px 80px rgba(0,0,0,.45)}'
+        + '#dinv .hd,#dinvs .hd{padding:16px 20px 14px;background:linear-gradient(135deg,#0f766e,#134e4a);color:#fff;display:flex;gap:12px;align-items:center}'
+        + '#dinv .hd .ic,#dinvs .hd .ic{width:46px;height:46px;border-radius:14px;background:rgba(255,255,255,.16);display:flex;align-items:center;justify-content:center;font-size:1.5rem;flex:none}'
+        + '#dinv .hd b,#dinvs .hd b{display:block;font-size:1.08rem}#dinv .hd small,#dinvs .hd small{opacity:.85;font-size:.78rem}'
+        + '#dinv .pg{margin-left:auto;text-align:right;font-weight:900;font-size:1.2rem;white-space:nowrap}#dinv .pg small{display:block;font-weight:600;font-size:.7rem}'
+        + '#dinv .bar{height:5px;background:rgba(255,255,255,.2)}#dinv .bar i{display:block;height:100%;background:#5eead4;transition:width .25s}'
+        + '#dinv .sc,#dinvs .sc{display:flex;gap:8px;padding:12px 16px;border-bottom:1px solid var(--border-color,#e2e8f0);align-items:center;flex-wrap:wrap}'
+        + '#dinv .sc input,#dinvs .sc input[type=search],#dinvs .sc select{flex:1;min-width:160px;height:42px;border-radius:12px;border:1.5px solid var(--border-color,#cbd5e1);padding:0 12px;font-size:.95rem;background:var(--input-bg,#fff);color:var(--text-main,#0f172a)}'
+        + '#dinvs .sc select{flex:0 1 auto;min-width:0}'
+        + '#dinv .ls,#dinvs .ls{overflow:auto;flex:1;padding:6px 10px}'
+        + '#dinv .r{display:flex;align-items:center;gap:10px;padding:8px;border-radius:12px;border:1.5px solid transparent}#dinv .r+.r{margin-top:2px}'
+        + '#dinv .r.ok{background:rgba(16,185,129,.07)}#dinv .r.hit{border-color:#14b8a6;background:rgba(20,184,166,.12)}#dinv .r.miss{border-color:#f59e0b}'
+        + '#dinv .im,#dinvs .im{width:42px;height:42px;border-radius:10px;background:rgba(15,118,110,.1);color:#0f766e;font-weight:900;display:flex;align-items:center;justify-content:center;overflow:hidden;flex:none}#dinv .im img,#dinvs .im img{width:100%;height:100%;object-fit:cover}'
+        + '#dinv .nm,#dinvs .nm{flex:1;min-width:0}#dinv .nm b,#dinvs .nm b{display:block;font-size:.9rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}#dinv .nm small,#dinvs .nm small{font-size:.72rem;color:var(--text-muted,#64748b)}'
+        + '#dinv .q{display:flex;align-items:center;gap:4px}#dinv .q button{width:38px;height:40px;border-radius:10px;border:none;background:rgba(100,116,139,.13);color:inherit;font-size:1.15rem;font-weight:900;cursor:pointer}'
+        + '#dinv .q input{width:84px;height:40px;border-radius:10px;border:1.5px solid var(--border-color,#cbd5e1);text-align:center;font-size:1.05rem;font-weight:800;background:var(--input-bg,#fff);color:var(--text-main,#0f172a)}'
+        + '#dinv .q input:focus{outline:none;border-color:#14b8a6;box-shadow:0 0 0 3px rgba(20,184,166,.25)}'
+        + '#dinv .gap{min-width:86px;text-align:right;font-size:.78rem;font-weight:900}'
+        + '#dinv .ft,#dinvs .ft{display:flex;gap:8px;padding:12px 16px;border-top:1px solid var(--border-color,#e2e8f0);flex-wrap:wrap;align-items:center;background:var(--bg-body,#f8fafc)}'
+        + '#dinv .ft button,#dinvs .ft button,#dinvs .bk button{border:none;border-radius:12px;padding:12px 16px;font-weight:900;font-size:.9rem;cursor:pointer;font-family:inherit}'
+        + '#dinv .go,#dinvs .go{margin-left:auto;background:linear-gradient(135deg,#14b8a6,#0f766e);color:#fff;box-shadow:0 8px 18px -8px #0f766e}#dinv .go.dim{filter:grayscale(.7);opacity:.6}'
+        + '#dinv .sec,#dinvs .sec{background:rgba(100,116,139,.13);color:inherit}'
+        + '#dinv .msg{padding:0 16px;font-size:.8rem;font-weight:700;min-height:0;color:#0f766e}#dinv .msg.bad{color:#b45309}'
+        + '#dinv .sum{padding:16px 18px;overflow:auto}#dinv .sum h3{margin:0 0 8px;font-size:1.05rem}#dinv .sum .g{display:flex;justify-content:space-between;gap:10px;padding:6px 0;border-bottom:1px dashed var(--border-color,#e2e8f0);font-size:.88rem}'
+        + '#dinvs{position:fixed;inset:0;z-index:2147482950;background:rgba(15,23,42,.6);backdrop-filter:blur(4px);display:flex;align-items:center;justify-content:center;padding:14px;font-family:inherit}'
+        + '#dinvs .r{display:flex;align-items:center;gap:10px;padding:7px 6px;border-bottom:1px solid var(--border-color,#eef2f7)}'
+        + '#dinvs .tg{display:flex;gap:6px}#dinvs .tg button{border:1.5px solid var(--border-color,#cbd5e1);background:var(--bg-card,#fff);color:var(--text-muted,#64748b);border-radius:999px;padding:7px 11px;font-weight:800;font-size:.74rem;cursor:pointer;white-space:nowrap}'
+        + '#dinvs .tg button.on[data-k=d]{background:#0f766e;border-color:#0f766e;color:#fff}#dinvs .tg button.on[data-k=f]{background:#7c3aed;border-color:#7c3aed;color:#fff}#dinvs .tg button:disabled{opacity:.35;cursor:not-allowed}'
+        + '#dinvs .bk{display:flex;gap:6px;flex-wrap:wrap;padding:8px 16px;border-bottom:1px solid var(--border-color,#e2e8f0);font-size:.78rem;align-items:center}#dinvs .bk button{padding:8px 11px;font-size:.74rem;background:rgba(15,118,110,.1);color:#0f766e}'
+        + '#dinvs .bk label{display:flex;gap:5px;align-items:center;font-weight:700;cursor:pointer}#dinvs .cnt{margin-left:auto;font-weight:800;color:var(--text-muted,#64748b)}'
+        + '#covo-toolbox .tb-dinv .row{display:flex;gap:6px}#covo-toolbox .tb-dinv button{flex:1;height:36px;border-radius:10px;border:1.5px solid var(--tb-line,rgba(0,0,0,.12));background:var(--bg-card,#fff);color:var(--tb-ink,#10231c);font-weight:800;font-size:.72rem;cursor:pointer}'
+        + '#covo-toolbox .tb-dinv .st{font-size:.72rem;color:var(--tb-mute,#64748b);margin:0 2px 7px;line-height:1.35}#covo-toolbox .tb-dinv .st b{color:var(--tb-a,#059669)}'
+        + '.dinv-pem{display:flex;flex-direction:column;gap:6px;margin-top:8px}.dinv-pem label{display:flex;gap:8px;align-items:flex-start;font-size:.82rem;font-weight:700;cursor:pointer;line-height:1.3}.dinv-pem small{display:block;font-weight:500;color:var(--text-muted,#64748b);font-size:.72rem}'
+        + '@media(max-width:560px){#dinv .gap{display:none}#dinv .q input{width:64px}#dinvs .nm small{display:none}}';
+    function css() { if ($('dinv-css')) return; var s = document.createElement('style'); s.id = 'dinv-css'; s.textContent = CSS; document.head.appendChild(s); }
+    function thumb(p) { var h = p.img && !/placehold/i.test(p.img); return '<span class="im">' + (h ? '<img src="' + esc(p.img) + '" alt="" loading="lazy" onerror="this.remove()">' : esc((p.name || '?').trim().charAt(0).toUpperCase())) + '</span>'; }
+    function norm(s) { return String(s || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, ''); }
+
+    /* ── Fenêtre de comptage (obligatoire) ── */
+    var S = null;
+    function openInv(forced) {
+        if ($('dinv')) return; css();
+        var t = today(), rows = selection().filter(function (p) { return forced === 'all' || p.dailyInvAt !== t; });
+        if (!rows.length) { wr(DK, t); return; }
+        rows.sort(function (a, b) { return String(a.category || '').localeCompare(String(b.category || ''), 'fr') || String(a.name || '').localeCompare(String(b.name || ''), 'fr'); });
+        S = { rows: rows, v: {}, q: '', c: cfg(), mand: forced !== 'manual' && forced !== 'all' };
+        var d = new Date(), date = d.toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long' });
+        var o = document.createElement('div'); o.id = 'dinv'; o.setAttribute('role', 'dialog'); o.setAttribute('aria-modal', 'true'); o.setAttribute('aria-label', 'Inventaire du matin');
+        o.innerHTML = '<div class="bx"><div class="hd"><span class="ic">📋</span><span><b>Inventaire du matin</b><small>' + esc(date.charAt(0).toUpperCase() + date.slice(1)) + (S.mand ? ' · obligatoire avant d’ouvrir la caisse' : '') + '</small></span><span class="pg"><span id="dinv-n">0/' + rows.length + '</span><small>comptés</small></span></div>'
+            + '<div class="bar"><i id="dinv-bar" style="width:0"></i></div>'
+            + '<div class="sc"><input id="dinv-q" type="search" autocomplete="off" placeholder="📷 Scannez un article (+1) ou tapez son nom…" aria-label="Scanner ou chercher un article"></div>'
+            + '<div class="msg" id="dinv-msg" role="status"></div>'
+            + '<div class="ls" id="dinv-ls"></div>'
+            + '<div class="ft">' + (isAdm() ? '<button type="button" class="sec" data-a="set">⚙️ Articles</button>' + (S.mand ? '<button type="button" class="sec" data-a="skip" title="Administrateur : ne pas faire l’inventaire aujourd’hui">⏭️ Reporter</button>' : '') : '')
+            + (!S.mand ? '<button type="button" class="sec" data-a="close">Fermer</button>' : '')
+            + '<button type="button" class="go" data-a="ok" id="dinv-ok">✅ Valider l’inventaire</button></div></div>';
+        document.body.appendChild(o);
+        drawRows(); progress();
+        var q = $('dinv-q');
+        q.addEventListener('keydown', function (e) {
+            if (e.key !== 'Enter') return; e.preventDefault(); e.stopPropagation();
+            var v = q.value.trim(); if (!v) return; scanCode(v); q.value = ''; S.q = ''; drawRows();
+        });
+        q.addEventListener('input', function () { var v = q.value.trim(); if (/^\d{6,}$/.test(v)) return; S.q = v; drawRows(); });
+        o.addEventListener('click', onClick);
+        o.addEventListener('input', function (e) { var id = e.target.getAttribute('data-v'); if (id == null) return; S.v[id] = e.target.value; rowState(id); progress(); });
+        o.addEventListener('keydown', function (e) {
+            var id = e.target.getAttribute && e.target.getAttribute('data-v');
+            if (id != null && e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); var all = Array.prototype.slice.call(o.querySelectorAll('[data-v]')), i = all.indexOf(e.target); var nx = all.slice(i + 1).filter(function (x) { return x.value === ''; })[0] || all[i + 1]; if (nx) { nx.focus(); nx.select(); } else $('dinv-ok').focus(); }
+        });
+        setTimeout(function () { try { q.focus(); } catch (e) {} }, 60);
+    }
+    function find(id) { return S.rows.filter(function (p) { return String(p.id) === String(id); })[0]; }
+    function drawRows() {
+        var box = $('dinv-ls'); if (!box) return; var nq = norm(S.q);
+        var L = S.rows.filter(function (p) { return !nq || norm(p.name + ' ' + (p.category || '') + ' ' + (p.barcode || '')).indexOf(nq) >= 0; });
+        box.innerHTML = L.length ? L.map(function (p) {
+            var id = esc(p.id), v = S.v[String(p.id)]; v = v == null ? '' : v;
+            return '<div class="r" data-r="' + id + '">' + thumb(p) + '<span class="nm"><b>' + esc(p.name) + '</b><small>' + esc(p.category || '—') + (p.barcode ? ' · ' + esc(p.barcode) : '') + (S.c.blind ? '' : ' · stock théorique ' + fmt(p, p.stock)) + '</small></span>'
+                + '<span class="q"><button type="button" data-m="' + id + '" aria-label="Moins">−</button><input data-v="' + id + '" inputmode="decimal" value="' + esc(v) + '" placeholder="' + (kg(p) ? 'kg' : 'qté') + '" aria-label="Quantité comptée : ' + esc(p.name) + '"><button type="button" data-p="' + id + '" aria-label="Plus">+</button></span>'
+                + '<span class="gap" data-g="' + id + '"></span></div>';
+        }).join('') : '<div style="padding:24px;text-align:center;color:var(--text-muted,#64748b)">Aucun article ne correspond.</div>';
+        L.forEach(function (p) { rowState(String(p.id)); });
+    }
+    function num(v) { v = String(v == null ? '' : v).replace(',', '.').trim(); if (v === '') return null; var n = parseFloat(v); return isNaN(n) || n < 0 ? NaN : n; }
+    function rowState(id) {
+        var r = document.querySelector('#dinv [data-r="' + id + '"]'); if (!r) return; var n = num(S.v[id]);
+        r.classList.toggle('ok', n != null && !isNaN(n)); r.classList.remove('miss');
+        var g = r.querySelector('[data-g]'); if (g) g.textContent = n == null ? '' : isNaN(n) ? '⚠️ invalide' : '✓ compté';
+    }
+    function progress() {
+        var n = S.rows.filter(function (p) { var x = num(S.v[String(p.id)]); return x != null && !isNaN(x); }).length;
+        var e = $('dinv-n'); if (e) e.textContent = n + '/' + S.rows.length; var b = $('dinv-bar'); if (b) b.style.width = Math.round(n / S.rows.length * 100) + '%';
+        var ok = $('dinv-ok'); if (ok) { ok.classList.toggle('dim', n < S.rows.length); ok.textContent = n < S.rows.length ? '✅ Valider (encore ' + (S.rows.length - n) + ')' : '✅ Valider l’inventaire'; }
+    }
+    function msg(t, bad) { var m = $('dinv-msg'); if (!m) return; m.textContent = t; m.className = 'msg' + (bad ? ' bad' : ''); m.style.padding = t ? '8px 16px 0' : '0'; }
+    function bump(id, d) {
+        var p = find(id); if (!p) return; var cur = num(S.v[id]); cur = cur == null || isNaN(cur) ? 0 : cur;
+        var step = kg(p) ? 0.1 : 1, nv = Math.max(0, Math.round((cur + d * step) * 1000) / 1000);
+        S.v[id] = String(nv); var i = document.querySelector('#dinv [data-v="' + id + '"]'); if (i) i.value = S.v[id]; rowState(id); progress();
+    }
+    function scanCode(code) {
+        var p = S.rows.filter(function (x) { return x.barcode && String(x.barcode).trim() === code; })[0];
+        if (!p) {
+            var other = P().filter(function (x) { return x.barcode && String(x.barcode).trim() === code; })[0];
+            msg(other ? '« ' + other.name + ' » ne fait pas partie de l’inventaire du matin.' : 'Code ' + code + ' : article introuvable.', true); return;
+        }
+        var id = String(p.id);
+        if (kg(p)) { msg('⚖️ ' + p.name + ' : saisissez le poids compté (kg).'); }
+        else { bump(id, 1); msg('✓ ' + p.name + ' : ' + S.v[id]); }
+        setTimeout(function () {
+            var r = document.querySelector('#dinv [data-r="' + id + '"]'); if (!r) return;
+            document.querySelectorAll('#dinv .r.hit').forEach(function (x) { x.classList.remove('hit'); }); r.classList.add('hit'); r.scrollIntoView({ block: 'nearest' });
+            if (kg(p)) { var i = r.querySelector('[data-v]'); if (i) { i.focus(); i.select(); } } else { var q = $('dinv-q'); if (q) q.focus(); }
+        }, 0);
+    }
+    function onClick(e) {
+        var b = e.target.closest('button'); if (!b) return;
+        if (b.hasAttribute('data-m')) return bump(b.getAttribute('data-m'), -1);
+        if (b.hasAttribute('data-p')) return bump(b.getAttribute('data-p'), 1);
+        var a = b.getAttribute('data-a');
+        if (a === 'ok') return validate();
+        if (a === 'set') return openSettings();
+        if (a === 'close' || a === 'open') return closeInv();
+        if (a === 'skip') {
+            if (!confirm('Reporter l’inventaire du matin pour aujourd’hui ?\nIl sera redemandé demain matin.')) return;
+            wr(DK, today()); addLog({ day: today(), at: new Date().toISOString(), by: uname(), app: APP() === 'caisse' ? 'Caisse Pro' : 'COVO Pro', n: 0, skipped: true, gaps: [] });
+            closeInv(); toast('⏭️ Inventaire du matin reporté (administrateur)', 'info');
+        }
+        if (a === 'fix') return applyFix(true);
+    }
+    function closeInv() { var o = $('dinv'); if (o) o.remove(); S = null; try { if (APP() === 'caisse' && typeof cxFocusBarcode === 'function') cxFocusBarcode(); } catch (e) {} }
+    function validate() {
+        var missing = S.rows.filter(function (p) { var x = num(S.v[String(p.id)]); return x == null || isNaN(x); });
+        if (missing.length) {
+            S.q = ''; var q = $('dinv-q'); if (q) q.value = ''; drawRows();
+            missing.forEach(function (p) { var r = document.querySelector('#dinv [data-r="' + p.id + '"]'); if (r) r.classList.add('miss'); });
+            msg('Encore ' + missing.length + ' article' + (missing.length > 1 ? 's' : '') + ' à compter (en orange). Tapez 0 si l’article est absent.', true);
+            var r0 = document.querySelector('#dinv .r.miss [data-v]'); if (r0) { r0.focus(); r0.scrollIntoView({ block: 'center' }); }
+            return;
+        }
+        var gaps = [];
+        S.rows.forEach(function (p) { var c = num(S.v[String(p.id)]), sys = +p.stock || 0; c = kg(p) ? Math.round(c * 1000) / 1000 : Math.round(c); S.v[String(p.id)] = c; if (Math.abs(c - sys) > 5e-4) gaps.push({ id: String(p.id), name: p.name, sys: sys, cnt: c, kg: kg(p) }); });
+        S.gaps = gaps;
+        var refused = applyFix(false);
+        wr(DK, today());
+        addLog({ day: today(), at: new Date().toISOString(), by: uname(), app: APP() === 'caisse' ? 'Caisse Pro' : 'COVO Pro', n: S.rows.length, gaps: gaps.map(function (g) { return { name: g.name, sys: g.sys, cnt: g.cnt }; }), applied: S.c.fix && !refused });
+        summary(refused);
+    }
+    // Enregistre le comptage : date d'inventaire du jour sur chaque article + (option) stock aligné sur le comptage
+    function applyFix(manual) {
+        var t = today(), now = new Date().toISOString(), counts = {}, fix = S.c.fix || manual, refused = 0;
+        S.rows.forEach(function (p) { counts[String(p.id)] = S.v[String(p.id)]; });
+        commit(function (p, mem) {
+            var id = String(p.id); if (!(id in counts)) return;
+            p.dailyInvAt = t; p.lastInventoryDate = now;
+            var c = +counts[id], before = +p.stock || 0;
+            if (!fix || Math.abs(c - before) < 5e-4) return;
+            p.stock = c;
+            var why = 'Inventaire du matin (' + uname() + ')';
+            if (mem && typeof window._logStockChange === 'function') { try { window._logStockChange(p, before, c, 'inventaire', why, { source: 'inventaire_matin' }); } catch (e) {} if (p.stock !== c) refused++; }
+            else { if (!Array.isArray(p.stockHistory)) p.stockHistory = []; p.stockHistory.push({ date: now, type: 'inventaire', before: before, after: c, delta: +(c - before).toFixed(3), reason: why, user: uname(), meta: { source: 'inventaire_matin' } }); if (p.stockHistory.length > 500) p.stockHistory = p.stockHistory.slice(-500); }
+        });
+        if (manual) { toast('✅ Stock aligné sur le comptage', 'success'); closeInv(); }
+        return refused;
+    }
+    function summary(refused) {
+        var o = $('dinv'); if (!o) return; var G = S.gaps, n = S.rows.length;
+        o.querySelector('.sc').remove(); var m = $('dinv-msg'); if (m) m.remove();
+        var ls = $('dinv-ls'); ls.className = 'sum';
+        ls.innerHTML = '<h3>' + (G.length ? '⚠️ ' + G.length + ' écart' + (G.length > 1 ? 's' : '') + ' sur ' + n + ' article' + (n > 1 ? 's' : '') : '✅ Aucun écart : ' + n + ' article' + (n > 1 ? 's' : '') + ' conforme' + (n > 1 ? 's' : '')) + '</h3>'
+            + G.map(function (g) { var d = +(g.cnt - g.sys).toFixed(3); return '<div class="g"><span>' + esc(g.name) + '</span><b style="color:' + (d > 0 ? '#b45309' : '#dc2626') + '">' + (g.kg ? g.sys.toFixed(3) : g.sys) + ' → ' + (g.kg ? g.cnt.toFixed(3) : g.cnt) + ' (' + (d > 0 ? '+' : '') + d + ')</b></div>'; }).join('')
+            + (G.length ? '<p style="font-size:.82rem;color:var(--text-muted,#64748b);margin:10px 0 0">' + (S.c.fix && !refused ? '🔧 Le stock a été aligné sur votre comptage.' : refused ? '🔒 Certaines corrections sont réservées à un administrateur : les écarts sont notés pour contrôle.' : '📝 Écarts notés pour contrôle (le stock n’a pas été modifié).') + '</p>' : '');
+        o.querySelector('.ft').innerHTML = (G.length && !S.c.fix && isAdm() ? '<button type="button" class="sec" data-a="fix">🔧 Corriger le stock</button>' : '') + '<button type="button" class="go" data-a="open">🔓 Ouvrir la caisse</button>';
+        $('dinv-n').textContent = n + '/' + n; $('dinv-bar').style.width = '100%';
+        setTimeout(function () { var g = o.querySelector('.go'); if (g) g.focus(); }, 30);
+        toast('📋 Inventaire du matin validé', 'success'); syncTb();
+    }
+    // Pendant l'inventaire obligatoire : rien ne passe à la caisse derrière la fenêtre
+    document.addEventListener('focusin', function (e) {
+        var o = $('dinv'); if (!o || !S || !S.mand || o.contains(e.target)) return;
+        if (e.target.closest && e.target.closest('#dinvs,#ckp,#ckb,#covo-toolbox')) return;
+        var q = $('dinv-q') || o.querySelector('.go'); if (q) setTimeout(function () { q.focus(); }, 0);
+    }, true);
+
+    /* ── Réglages : choix des articles (administrateur) ── */
+    var T = null;
+    function openSettings() {
+        if (!isAdm()) { toast('🔒 Réservé à un administrateur', 'warning'); return; }
+        if ($('dinvs')) return; css();
+        var c = cfg(), cats = {};
+        P().forEach(function (p) { if (p.category) cats[p.category] = 1; });
+        T = { d: {}, f: {}, q: '', cat: '', show: '' };
+        P().forEach(function (p) { T.d[String(p.id)] = !!p.dailyInv; T.f[String(p.id)] = !!p.freeStock; });
+        var o = document.createElement('div'); o.id = 'dinvs'; o.setAttribute('role', 'dialog'); o.setAttribute('aria-label', 'Réglages de l’inventaire du matin');
+        o.innerHTML = '<div class="bx"><div class="hd" style="background:linear-gradient(135deg,#334155,#0f172a)"><span class="ic">⚙️</span><span><b>Inventaire du matin · Stock libre</b><small>Choisissez les articles à compter chaque matin, et ceux vendus sans contrôle de stock</small></span></div>'
+            + '<div class="sc"><input type="search" id="dinvs-q" placeholder="🔎 Chercher un article…"><select id="dinvs-cat"><option value="">Toutes catégories</option>' + Object.keys(cats).sort().map(function (k) { return '<option>' + esc(k) + '</option>'; }).join('') + '</select>'
+            + '<select id="dinvs-show"><option value="">Tous les articles</option><option value="d">📋 Inventaire du matin</option><option value="f">♾️ Stock libre</option></select></div>'
+            + '<div class="bk"><button type="button" data-b="d1">📋 Cocher les articles affichés</button><button type="button" data-b="d0">Décocher les articles affichés</button><span class="cnt" id="dinvs-cnt"></span></div>'
+            + '<div class="bk"><label><input type="checkbox" id="dinvs-blind"' + (c.blind ? ' checked' : '') + '> Comptage à l’aveugle (stock théorique caché)</label><label><input type="checkbox" id="dinvs-fix"' + (c.fix ? ' checked' : '') + '> Corriger le stock avec le comptage</label></div>'
+            + '<div class="ls" id="dinvs-ls"></div>'
+            + '<div class="ft"><button type="button" class="sec" data-b="log">🕓 Derniers inventaires</button><button type="button" class="sec" data-b="x">Annuler</button><button type="button" class="go" data-b="save">💾 Enregistrer</button></div></div>';
+        document.body.appendChild(o);
+        $('dinvs-q').addEventListener('input', function () { T.q = this.value; draw(); });
+        $('dinvs-cat').addEventListener('change', function () { T.cat = this.value; draw(); });
+        $('dinvs-show').addEventListener('change', function () { T.show = this.value; draw(); });
+        o.addEventListener('click', function (e) {
+            if (e.target === o) return;
+            var b = e.target.closest('button'); if (!b) return;
+            var k = b.getAttribute('data-k'), id = b.getAttribute('data-i');
+            if (k) { var M = k === 'd' ? T.d : T.f; M[id] = !M[id]; if (k === 'f' && T.f[id]) T.d[id] = false; draw(); return; }
+            var a = b.getAttribute('data-b');
+            if (a === 'd1' || a === 'd0') { shown().forEach(function (p) { if (!T.f[String(p.id)]) T.d[String(p.id)] = a === 'd1'; }); draw(); }
+            else if (a === 'x') o.remove();
+            else if (a === 'log') showLog();
+            else if (a === 'save') {
+                wr(CK, { blind: $('dinvs-blind').checked, fix: $('dinvs-fix').checked });
+                var nd = 0, nf = 0;
+                commit(function (p) { var id = String(p.id); if (!(id in T.d)) return; p.dailyInv = !!T.d[id] || undefined; p.freeStock = !!T.f[id] || undefined; if (!p.dailyInv) delete p.dailyInv; if (!p.freeStock) delete p.freeStock; if (p.dailyInv) nd++; if (p.freeStock) nf++; });
+                o.remove(); toast('💾 Inventaire du matin : ' + nd + ' article(s) · Stock libre : ' + nf + ' article(s)', 'success');
+                if (S) { var keep = S.mand; closeInv(); if (keep) setTimeout(check, 300); } else muteRandom();
+                syncTb();
+            }
+        });
+        draw(); setTimeout(function () { $('dinvs-q').focus(); }, 50);
+    }
+    function shown() {
+        var nq = norm(T.q);
+        return P().filter(function (p) {
+            var id = String(p.id);
+            if (T.cat && p.category !== T.cat) return false;
+            if (T.show === 'd' && !T.d[id]) return false; if (T.show === 'f' && !T.f[id]) return false;
+            return !nq || norm(p.name + ' ' + (p.category || '') + ' ' + (p.barcode || '')).indexOf(nq) >= 0;
+        }).sort(function (a, b) { return String(a.name || '').localeCompare(String(b.name || ''), 'fr'); });
+    }
+    function draw() {
+        var L = shown(), MAX = 300, box = $('dinvs-ls');
+        box.innerHTML = L.slice(0, MAX).map(function (p) {
+            var id = esc(p.id), d = T.d[String(p.id)], f = T.f[String(p.id)];
+            return '<div class="r">' + thumb(p) + '<span class="nm"><b>' + esc(p.name) + '</b><small>' + esc(p.category || '—') + ' · stock ' + (f ? 'libre' : fmt(p, p.stock)) + (p.active === false ? ' · inactif' : '') + '</small></span>'
+                + '<span class="tg"><button type="button" data-k="d" data-i="' + id + '" class="' + (d ? 'on' : '') + '"' + (f ? ' disabled title="Un article en stock libre n’a pas de stock à compter"' : '') + ' aria-pressed="' + !!d + '">📋 Matin</button>'
+                + '<button type="button" data-k="f" data-i="' + id + '" class="' + (f ? 'on' : '') + '" aria-pressed="' + !!f + '" title="Ajouté au panier sans vérifier le stock">♾️ Stock libre</button></span></div>';
+        }).join('') + (L.length > MAX ? '<div style="padding:12px;text-align:center;font-size:.8rem;color:var(--text-muted,#64748b)">' + (L.length - MAX) + ' autres articles : affinez la recherche (les boutons « Cocher » s’appliquent à tous les ' + L.length + ').</div>' : '') + (L.length ? '' : '<div style="padding:24px;text-align:center;color:var(--text-muted,#64748b)">Aucun article.</div>');
+        var nd = 0, nf = 0; Object.keys(T.d).forEach(function (k) { if (T.d[k] && !T.f[k]) nd++; if (T.f[k]) nf++; });
+        $('dinvs-cnt').textContent = '📋 ' + nd + ' au matin · ♾️ ' + nf + ' libre' + (nf > 1 ? 's' : '');
+    }
+    function showLog() {
+        var L = logs().slice(0, 30);
+        alert(L.length ? '🕓 Derniers inventaires du matin\n\n' + L.map(function (x) { var d = new Date(x.at); return d.toLocaleDateString('fr-FR') + ' ' + d.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' }) + ' · ' + x.by + ' · ' + x.app + ' — ' + (x.skipped ? 'reporté' : x.n + ' article(s), ' + x.gaps.length + ' écart(s)' + (x.gaps.length ? ' : ' + x.gaps.slice(0, 6).map(function (g) { return g.name + ' ' + g.sys + '→' + g.cnt; }).join(', ') : '')); }).join('\n') : 'Aucun inventaire du matin enregistré sur ce poste.');
+    }
+
+    /* ── Boîte à outils (onglet ⚙️ Réglages) ── */
+    function syncTb() {
+        var box = document.querySelector('#covo-toolbox .tb-dinv'); if (!box) return;
+        var n = selection().length, f = 0; P().forEach(function (p) { if (isFree(p)) f++; });
+        box.querySelector('.st').innerHTML = n ? '<b>' + n + '</b> article' + (n > 1 ? 's' : '') + ' à compter chaque matin · ' + (doneToday() ? '✅ fait aujourd’hui' : '⏳ à faire') + (f ? ' · ♾️ ' + f + ' en stock libre' : '') : 'Désactivé : aucun article choisi.' + (f ? ' ♾️ ' + f + ' en stock libre.' : '');
+        var set = box.querySelector('[data-di=set]'); if (set) set.style.display = isAdm() ? '' : 'none';
+    }
+    function tbUI() {
+        var pane = document.querySelector('#covo-toolbox .tb-inp'); if (!pane) return;
+        if (!pane.querySelector('.tb-dinv')) {
+            css();
+            var d = document.createElement('div'); d.className = 'tb-sec tb-dinv';
+            d.innerHTML = '<div class="tb-inp-h">📋 Inventaire du matin</div><div class="st"></div><div class="row"><button type="button" data-di="go">▶️ Compter maintenant</button><button type="button" data-di="set">⚙️ Articles · stock libre</button></div>';
+            pane.insertBefore(d, pane.querySelector('.tb-ft'));
+            d.addEventListener('mousedown', function (e) { if (e.target.closest('button')) e.preventDefault(); });
+            d.addEventListener('click', function (e) {
+                var b = e.target.closest('[data-di]'); if (!b) return; e.stopPropagation();
+                if (b.getAttribute('data-di') === 'set') return openSettings();
+                if (!selection().length) { if (isAdm()) openSettings(); else toast('Aucun article choisi pour l’inventaire du matin', 'info'); return; }
+                openInv(doneToday() ? 'all' : 'manual');
+            });
+        }
+        syncTb();
+    }
+
+    /* ── Fiche article de COVO Pro : deux cases ── */
+    function wrapEdit() {
+        var o = window.openProductEditModal; if (typeof o !== 'function' || o._dinv) return;
+        var w = function (id) {
+            var r = o.apply(this, arguments);
+            setTimeout(function () {
+                var anc = $('pem-stock-wrap') || ($('pem-stock') && $('pem-stock').parentNode) || ($('edit-stock') && $('edit-stock').parentNode); if (!anc) return; css();
+                var box = $('dinv-pem'); if (!box || box.previousSibling !== anc) { if (box) box.remove(); box = document.createElement('div'); box.id = 'dinv-pem'; box.className = 'dinv-pem'; anc.parentNode.insertBefore(box, anc.nextSibling); }
+                var p = P().filter(function (x) { return String(x.id) === String(id); })[0]; if (!p) return;
+                box.innerHTML = '<label><input type="checkbox" data-pk="freeStock"' + (p.freeStock ? ' checked' : '') + '><span>♾️ Stock libre<small>Ajouté au panier sans vérifier le stock ; la vente ne décompte rien.</small></span></label>'
+                    + '<label><input type="checkbox" data-pk="dailyInv"' + (p.dailyInv && !p.freeStock ? ' checked' : '') + (p.freeStock ? ' disabled' : '') + '><span>📋 Inventaire du matin<small>À compter chaque jour avant d’ouvrir la caisse.</small></span></label>';
+                box.onchange = function (e) {
+                    var k = e.target.getAttribute('data-pk'); if (!k) return; var on = e.target.checked;
+                    commit(function (q) { if (String(q.id) !== String(id)) return; if (on) q[k] = true; else delete q[k]; if (k === 'freeStock' && on) delete q.dailyInv; });
+                    var dd = box.querySelector('[data-pk=dailyInv]'); if (k === 'freeStock' && dd) { dd.disabled = on; if (on) dd.checked = false; }
+                    toast(k === 'freeStock' ? (on ? '♾️ Stock libre activé' : 'Stock contrôlé à nouveau') : (on ? '📋 Ajouté à l’inventaire du matin' : 'Retiré de l’inventaire du matin'), 'success'); syncTb();
+                };
+            }, 80);
+            return r;
+        }; w._dinv = true; window.openProductEditModal = w;
+    }
+
+    /* ── Démarrage ── */
+    function check() {
+        muteRandom();
+        if ($('dinv') || $('dinvs') || doneToday() || !ready()) return;
+        openInv();
+    }
+    window.covoDailyInventory = { open: function () { openInv(doneToday() ? 'all' : 'manual'); }, settings: openSettings, check: check, done: doneToday, log: logs, selection: selection };
+    function boot() {
+        observe(); wrapSale(); wrapEdit(); muteRandom();
+        var n0 = 0, iv = setInterval(function () { wrapSale(); wrapEdit(); tbUI(); refreshFree(); if (++n0 > 40) clearInterval(iv); }, 500);
+        setInterval(function () { tbUI(); refreshFree(); schedFix(); }, 4000);
+        setTimeout(check, 1500); setInterval(check, 2000);   // après connexion, puis chaque jour (le lendemain matin)
+    }
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot); else boot();
+})();
+</script>
+
+<script>
 /* 📊 COVO — mémorise quelles applis sont utilisées (jours d'utilisation, 30 derniers jours) pour précharger intelligemment celles qui servent vraiment (MAJ-60). Aucune donnée personnelle, reste sur l'appareil. */
 (function () {
     'use strict';
@@ -11769,13 +12206,13 @@ body.dark-mode .cxui-kpi.main .v { color:#34d399; }
 
 <script>
 /* 📦 Version de l'application (ajoutée automatiquement à chaque mise à jour de la suite COVO)
-   • petite mention « v83 » en bas à gauche ; un clic affiche les détails
+   • petite mention « v84 » en bas à gauche ; un clic affiche les détails
    • la version utilisée sur cet appareil est notée (covo_app_versions) pour le rapport de COVO Pro
    • COVO Pro : rapport « 📦 Versions de la suite » (version en ligne de chaque satellite, nouveautés, mises à jour à faire) */
 (function () {
     'use strict';
     if (window.COVO_VERSION) return;
-    var ME = { app: 'caisse', name: 'Caisse Pro', v: '83', date: '2026-11-30', maj: 'MAJ-83' };
+    var ME = { app: 'caisse', name: 'Caisse Pro', v: '84', date: '2026-12-01', maj: 'MAJ-84' };
     window.COVO_VERSION = ME;
     var MAN = {};            // copie du manifeste au moment de la mise à jour (sert hors ligne)
     var URL_MAN = '../versions.json';
