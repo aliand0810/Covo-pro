@@ -1065,7 +1065,7 @@ return tinf_uncompress;
 })();
 </script>
 <meta charset="UTF-8">
-<meta name="covo-version" content="v86 · 2026-12-01">
+<meta name="covo-version" content="v87 · 2026-12-02">
 <style id="covo-boot">body{visibility:hidden!important}html{background:#f4f6fb}html.covo-boot-dark{background:#0b1220}</style>
 <script>
 /* Ouverture sans « page compactée » : rien n'est affiché tant que la page n'a pas tous ses styles
@@ -11783,14 +11783,41 @@ body.dark-mode .cxui-kpi.main .v { color:#34d399; }
         if (Date.now() - _lsAt > 2000) { _lsAt = Date.now(); try { _lsP = JSON.parse(localStorage.getItem('covo_products') || '[]') || []; } catch (e) { _lsP = []; } }
         return _lsP || [];
     }
-    function user() { try { return currentUser || null; } catch (e) { return null; } }
+    function user() { try { if (currentUser) return currentUser; } catch (e) {} return ROLE === 'sat' ? rd('covo_current_user', null) : null; }
+    // « Admin Développeur » (compte maître)
+    function isDev() { var u = user(); return !!(u && (u.isMaster || u.id === 'USR-MASTER')); }
+    function uid() { var u = user(); return u ? String(u.id || u.username || u.name || '') : ''; }
     function uname() { var u = user(); return (u && (u.name || u.username)) || 'Caisse'; }
     function isAdm() { var u = user(); return !!(u && (u.role === 'admin' || u.role === 'manager' || u.isMaster || u.id === 'USR-MASTER')); }
     function today() { var d = new Date(); return d.getFullYear() + '-' + ('0' + (d.getMonth() + 1)).slice(-2) + '-' + ('0' + d.getDate()).slice(-2); }
     function kg(p) { return p && p.unitType === 'kg'; }
     function fmt(p, v) { v = +v || 0; return kg(p) ? v.toFixed(3).replace('.', ',') + ' kg' : String(Math.round(v * 1000) / 1000).replace('.', ','); }
     function toast(m, t) { try { if (typeof showScanToast === 'function') return showScanToast(m, t || 'info'); } catch (e) {} }
-    function cfg() { var c = rd(CK, {}) || {}; var n = parseInt(c.n, 10); return { on: c.on !== false, n: isNaN(n) ? 5 : Math.max(1, Math.min(200, n)), blind: c.blind !== false, fix: c.fix !== false }; }
+    /* Réglage commun à TOUS les utilisateurs et tous les postes : rangé dans covo_settings (synchronisé) → covo_settings.dinv */
+    function gget() {
+        var l = (rd('covo_settings', {}) || {}).dinv || null, a = null;
+        try { if (typeof appSettings === 'object' && appSettings) a = appSettings.dinv || null; } catch (e) {}
+        return (a && (!l || (a.at || 0) > (l.at || 0))) ? a : l;
+    }
+    function gset(d) {
+        d.at = Date.now(); d.by = uname();
+        var st = rd('covo_settings', {}) || {}; st.dinv = d; wr('covo_settings', st);
+        try { if (typeof appSettings === 'object' && appSettings) appSettings.dinv = d; } catch (e) {}
+        try { if (typeof cpDriveMarkDirty === 'function') cpDriveMarkDirty(); else if (typeof window._gdTriggerAutoSave === 'function') window._gdTriggerAutoSave(); } catch (e) {}
+    }
+    // COVO Pro garde ses réglages en mémoire : on les tient alignés pour qu'un enregistrement n'efface pas le choix fait ailleurs
+    function reconcile() {
+        try {
+            if (typeof appSettings !== 'object' || !appSettings) return;
+            var l = (rd('covo_settings', {}) || {}).dinv || null, a = appSettings.dinv || null;
+            if (l && (!a || (l.at || 0) > (a.at || 0))) appSettings.dinv = l;
+            else if (a && (!l || (a.at || 0) > (l.at || 0))) { var st = rd('covo_settings', {}) || {}; st.dinv = a; wr('covo_settings', st); }
+        } catch (e) {}
+    }
+    function cfg() {
+        var g = gget();
+        if (g) { var gn = parseInt(g.n, 10); return { on: g.on !== false && !rd('covo_dinv_test_off', false), n: isNaN(gn) ? 5 : Math.max(1, Math.min(200, gn)), blind: g.blind !== false, fix: g.fix !== false, g: g }; }
+        var c = rd(CK, {}) || {}; var n = parseInt(c.n, 10); return { on: !rd('covo_dinv_test_off', false), n: isNaN(n) ? 5 : Math.max(1, Math.min(200, n)), blind: c.blind !== false, fix: c.fix !== false }; }
     function isFree(p) { return !!(p && p.freeStock); }
     window.covoIsFreeStock = function (idOrP) { var p = idOrP && typeof idOrP === 'object' ? idOrP : P().filter(function (x) { return String(x.id) === String(idOrP); })[0]; return isFree(p); };
 
@@ -11855,10 +11882,18 @@ body.dark-mode .cxui-kpi.main .v { color:#34d399; }
     function nextBatch() { var t = today(); return order().filter(function (p) { return p.dailyInvAt !== t; }).slice(0, cfg().n); }
     function logs() { var L = rd(LK, []); return Array.isArray(L) ? L : []; }
     function addLog(e) { var L = logs(); L.unshift(e); wr(LK, L.slice(0, 60)); }
+    // « Ignorer » du développeur : valable aujourd'hui, tant que c'est lui qui est connecté
+    function skipped() { var s = rd('covo_dinv_skip', null); return !!(s && s.day === today() && uid() && s.uid === uid()); }
+    function skipToday() {
+        wr('covo_dinv_skip', { day: today(), uid: uid() });
+        addLog({ day: today(), at: new Date().toISOString(), by: uname(), app: ROLE === 'caisse' ? 'Caisse Pro' : ROLE === 'covo' ? 'COVO Pro' : document.title, n: 0, skipped: true, gaps: [] });
+        toast('⏭️ Inventaire ignoré (Admin Développeur) — il reste obligatoire pour les autres utilisateurs', 'info');
+    }
     function doneToday() {
         var t = today();
         if (!cfg().on || !pool().length) return true;
         if (rd(DK, '') === t) return true;
+        if (skipped()) return true;
         if (countedToday() >= minN()) { wr(DK, t); return true; }
         return false;
     }
@@ -11943,7 +11978,7 @@ body.dark-mode .cxui-kpi.main .v { color:#34d399; }
             + '<div class="sc"><input id="dinv-q" type="search" autocomplete="off" placeholder="📷 Scannez un article (+1) ou tapez son nom…" aria-label="Scanner ou chercher un article"></div>'
             + '<div class="msg" id="dinv-msg" role="status"></div>'
             + '<div class="ls" id="dinv-ls"></div>'
-            + '<div class="ft">' + (!S.mand ? '<button type="button" class="sec" data-a="close">Fermer</button>' : '<span style="font-size:.76rem;color:var(--text-muted,#64748b);font-weight:700">🔒 Accès au logiciel après validation</span>')
+            + '<div class="ft">' + (!S.mand ? '<button type="button" class="sec" data-a="close">Fermer</button>' : (isDev() ? '<button type="button" class="sec" data-a="skip" title="Admin Développeur : accéder sans faire l’inventaire (les autres utilisateurs devront le faire)">⏭️ Ignorer</button><button type="button" class="sec" data-a="set">⚙️ Réglages</button>' : '<span style="font-size:.76rem;color:var(--text-muted,#64748b);font-weight:700">🔒 Accès au logiciel après validation</span>'))
             + '<button type="button" class="go" data-a="ok" id="dinv-ok">✅ Valider l’inventaire</button></div></div>';
         document.body.appendChild(o);
         drawRows(); progress();
@@ -12015,9 +12050,8 @@ body.dark-mode .cxui-kpi.main .v { color:#34d399; }
         if (a === 'close' || a === 'open') return closeInv();
         if (a === 'more') { closeInv(); return openInv('more'); }
         if (a === 'skip') {
-            if (!confirm('Reporter l’inventaire du matin pour aujourd’hui ?\nIl sera redemandé demain matin.')) return;
-            wr(DK, today()); addLog({ day: today(), at: new Date().toISOString(), by: uname(), app: APP() === 'caisse' ? 'Caisse Pro' : 'COVO Pro', n: 0, skipped: true, gaps: [] });
-            closeInv(); toast('⏭️ Inventaire du matin reporté (administrateur)', 'info');
+            if (!isDev()) return;
+            skipToday(); closeInv(); syncTb();
         }
         if (a === 'fix') return applyFix(true);
     }
@@ -12078,12 +12112,13 @@ body.dark-mode .cxui-kpi.main .v { color:#34d399; }
 
     /* ── Réglages (administrateur) : seulement les options — pas de choix d'articles ── */
     function openSettings() {
-        if (!isAdm()) { toast('🔒 Réservé à un administrateur', 'warning'); return; }
+        if (!isDev()) { toast('🔒 Réservé à l’Admin Développeur', 'warning'); return; }
         if ($('dinvs')) return; css();
         var c = cfg(), o = document.createElement('div'); o.id = 'dinvs'; o.setAttribute('role', 'dialog'); o.setAttribute('aria-label', 'Réglages de l’inventaire aléatoire');
         o.innerHTML = '<div class="bx" style="width:min(520px,100%)"><div class="hd" style="background:linear-gradient(135deg,#334155,#0f172a)"><span class="ic">⚙️</span><span><b>Inventaire aléatoire du jour</b><small>Articles tirés au hasard chaque jour parmi tout le stock</small></span></div>'
             + '<div class="bk" style="flex-direction:column;align-items:stretch;gap:12px;padding:16px 18px">'
-            + '<label><input type="checkbox" id="dinvs-on"' + (c.on ? ' checked' : '') + '> <b>Obligatoire chaque jour</b> — l’accès au logiciel est bloqué tant qu’il n’est pas fait</label>'
+            + '<label><input type="checkbox" id="dinvs-on"' + (c.on ? ' checked' : '') + '> <span><b>Activé pour tous les utilisateurs</b> — l’accès au logiciel est bloqué tant qu’il n’est pas fait (tous les postes)</span></label>'
+            + (c.g && c.g.by ? '<span style="font-size:.74rem;color:var(--text-muted,#64748b)">Dernière modification : ' + esc(c.g.by) + ' · ' + new Date(c.g.at).toLocaleString('fr-FR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) + '</span>' : '')
             + '<label>Minimum d’articles à compter par jour : <input type="number" id="dinvs-n" min="1" max="200" value="' + c.n + '" style="width:70px;height:34px;border-radius:8px;border:1.5px solid var(--border-color,#cbd5e1);text-align:center;font-weight:800;background:var(--input-bg,#fff);color:inherit"></label>'
             + '<label><input type="checkbox" id="dinvs-blind"' + (c.blind ? ' checked' : '') + '> Comptage à l’aveugle (stock théorique caché)</label>'
             + '<label><input type="checkbox" id="dinvs-fix"' + (c.fix ? ' checked' : '') + '> Corriger le stock avec le comptage</label></div>'
@@ -12095,8 +12130,9 @@ body.dark-mode .cxui-kpi.main .v { color:#34d399; }
             if (a === 'x') o.remove();
             else if (a === 'log') showLog();
             else if (a === 'save') {
-                wr(CK, { on: $('dinvs-on').checked, n: parseInt($('dinvs-n').value, 10) || 5, blind: $('dinvs-blind').checked, fix: $('dinvs-fix').checked });
-                o.remove(); var cc = cfg(); toast(cc.on ? '💾 Inventaire aléatoire : minimum ' + cc.n + ' article(s) par jour' : '💾 Inventaire aléatoire désactivé', 'success');
+                gset({ on: $('dinvs-on').checked, n: parseInt($('dinvs-n').value, 10) || 5, blind: $('dinvs-blind').checked, fix: $('dinvs-fix').checked });
+                o.remove(); var cc = cfg(); toast(cc.on ? '💾 Inventaire aléatoire activé pour tous : minimum ' + cc.n + ' article(s) par jour' : '💾 Inventaire aléatoire désactivé pour tous les utilisateurs', 'success');
+                if (!cc.on && S) closeInv();
                 muteRandom(); syncTb(); setTimeout(check, 300);
             }
         });
@@ -12111,7 +12147,7 @@ body.dark-mode .cxui-kpi.main .v { color:#34d399; }
         var box = document.querySelector('#covo-toolbox .tb-dinv'); if (!box) return;
         var c = cfg(), k = countedToday();
         box.querySelector('.st').innerHTML = c.on ? '<b>' + k + '</b> compté' + (k > 1 ? 's' : '') + ' aujourd’hui · minimum ' + minN() + ' · ' + (doneToday() ? '✅ fait' : '⏳ à faire') : 'Désactivé.';
-        var set = box.querySelector('[data-di=set]'); if (set) set.style.display = isAdm() ? '' : 'none';
+        var set = box.querySelector('[data-di=set]'); if (set) set.style.display = isDev() ? '' : 'none';
     }
     function tbUI() {
         var pane = document.querySelector('#covo-toolbox .tb-inp'); if (!pane) return;
@@ -12162,16 +12198,19 @@ body.dark-mode .cxui-kpi.main .v { color:#34d399; }
             + '<div style="padding:22px;background:linear-gradient(135deg,#0f766e,#134e4a);color:#fff"><div style="font-size:2.2rem">🔒</div><b style="font-size:1.12rem">Inventaire aléatoire du jour à faire</b></div>'
             + '<div style="padding:18px 20px;font-size:.92rem;line-height:1.45">Avant d’accéder à cette plateforme, comptez les <b>' + minN() + ' articles</b> tirés au hasard aujourd’hui (' + countedToday() + ' déjà compté' + (countedToday() > 1 ? 's' : '') + ').'
             + '<div style="display:flex;gap:8px;margin-top:16px"><button type="button" data-go="caisse" style="flex:1;border:none;border-radius:12px;padding:13px;font-weight:900;cursor:pointer;color:#fff;background:linear-gradient(135deg,#14b8a6,#0f766e)">🛒 Caisse Pro</button><button type="button" data-go="app" style="flex:1;border:none;border-radius:12px;padding:13px;font-weight:900;cursor:pointer;background:rgba(100,116,139,.14);color:inherit">📦 COVO Pro</button></div>'
+            + (isDev() ? '<button type="button" data-skip="1" style="width:100%;margin-top:8px;border:1.5px dashed rgba(100,116,139,.5);border-radius:12px;padding:11px;font-weight:800;cursor:pointer;background:transparent;color:inherit">⏭️ Ignorer (Admin Développeur)</button>' : '')
             + '<div style="font-size:.74rem;color:var(--text-muted,#64748b);margin-top:10px">Cette page s’ouvrira toute seule dès l’inventaire validé.</div></div></div>';
         document.body.appendChild(o);
         o.addEventListener('click', function (e) {
+            if (e.target.closest('[data-skip]')) { if (isDev()) { skipToday(); satLock(); } return; }
             var b = e.target.closest('[data-go]'); if (!b) return; var f = b.getAttribute('data-go');
             try { if (window.covoDesktop && window.covoDesktop.openApp) return window.covoDesktop.openApp(f); } catch (x) {}
             window.open(new URL('../' + f + '/', location.href).href, '_blank');
         });
     }
     function check() {
-        muteRandom();
+        reconcile(); muteRandom();
+        if ($('dinv') && S && S.mand && !S.gaps && (!cfg().on || skipped())) closeInv();   // désactivé pour tous depuis un autre poste
         if (ROLE === 'sat') { _lsAt = 0; return satLock(); }
         if ($('dinv') || $('dinvs') || doneToday() || !ready()) return;
         openInv();
@@ -12204,13 +12243,13 @@ body.dark-mode .cxui-kpi.main .v { color:#34d399; }
 
 <script>
 /* 📦 Version de l'application (ajoutée automatiquement à chaque mise à jour de la suite COVO)
-   • petite mention « v86 » en bas à gauche ; un clic affiche les détails
+   • petite mention « v87 » en bas à gauche ; un clic affiche les détails
    • la version utilisée sur cet appareil est notée (covo_app_versions) pour le rapport de COVO Pro
    • COVO Pro : rapport « 📦 Versions de la suite » (version en ligne de chaque satellite, nouveautés, mises à jour à faire) */
 (function () {
     'use strict';
     if (window.COVO_VERSION) return;
-    var ME = { app: 'caisse', name: 'Caisse Pro', v: '86', date: '2026-12-01', maj: 'MAJ-86' };
+    var ME = { app: 'caisse', name: 'Caisse Pro', v: '87', date: '2026-12-02', maj: 'MAJ-87' };
     window.COVO_VERSION = ME;
     var MAN = {};            // copie du manifeste au moment de la mise à jour (sert hors ligne)
     var URL_MAN = '../versions.json';
