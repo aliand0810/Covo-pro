@@ -526,7 +526,7 @@
 
 
 <meta charset="UTF-8">
-<meta name="covo-version" content="v89 · 2026-12-02">
+<meta name="covo-version" content="v90 · 2026-12-02">
 <style id="covo-boot">body{visibility:hidden!important}html{background:#f4f6fb}html.covo-boot-dark{background:#0b1220}</style>
 <script>
 /* Ouverture sans « page compactée » : rien n'est affiché tant que la page n'a pas tous ses styles
@@ -5065,14 +5065,337 @@ if (gate()) onLogged();
 </script>
 
 <script>
+/* 💡 MAJ-90 — Bande LED de caisse (iPixel Color 64×16, Bluetooth)
+   • Boîte à outils → ⚙️ Réglages → « 💡 Bande LED » : connexion, options, luminosité, mire, orientation.
+   • COVO Pro et Caisse Pro envoient à la bande : article ajouté, total du panier en direct,
+     paiement accepté / refusé (prix barré rouge), espèces reçues et monnaie à rendre ; logo / heure au repos.
+   • Rapide : écran fixe = 1 image PNG (~500 o) ; animation = 1 GIF joué par la bande elle-même ;
+     file « dernière image seulement ». Une seule fenêtre tient la connexion, les autres lui transmettent (canal local).
+   Protocole (pypixelcolor) : écriture 0000fa02, réponses 0000fa03, paquets de 244 o avec accusé. */
+(function () {
+    'use strict';
+    if (window._covoLed) return; window._covoLed = true;
+    try { if (window.top !== window.self) return; } catch (e) { return; }
+    var APP = /\/caisse\//i.test(location.pathname) ? 'caisse' : /\/app\//i.test(location.pathname) ? 'covo' : 'sat';
+    var APPN = { caisse: 'Caisse Pro', covo: 'COVO Pro' }[APP] || ((document.title || '').split('—')[0].trim() || 'COVO');
+    function $(id) { return document.getElementById(id); }
+    function rd(k, d) { try { var v = JSON.parse(localStorage.getItem(k) || 'null'); return v == null ? d : v; } catch (e) { return d; } }
+    function wr(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} }
+    var CK = 'covo_led_cfg';
+    function cfg() { var c = rd(CK, {}) || {}; return { live: c.live !== false, item: c.item !== false, pay: c.pay !== false, rest: c.rest || 'logo', dur: c.dur || 5, lum: c.lum == null ? 80 : c.lum, flip: !!c.flip, power: c.power !== false,
+        svc: c.svc || '000000fa-0000-1000-8000-00805f9b34fb', wrc: c.wrc || '0000fa02-0000-1000-8000-00805f9b34fb', ntc: c.ntc || '0000fa03-0000-1000-8000-00805f9b34fb' }; }
+    function setCfg(p) { var c = rd(CK, {}) || {}; for (var k in p) c[k] = p[k]; wr(CK, c); }
+
+    /* ══════ Polices 5×7 et 3×5 ══════ */
+    var F5 = {'0':['01110','10001','10011','10101','11001','10001','01110'],'1':['00100','01100','00100','00100','00100','00100','01110'],'2':['01110','10001','00001','00010','00100','01000','11111'],'3':['11110','00001','00001','01110','00001','00001','11110'],'4':['00010','00110','01010','10010','11111','00010','00010'],'5':['11111','10000','11110','00001','00001','10001','01110'],'6':['00110','01000','10000','11110','10001','10001','01110'],'7':['11111','00001','00010','00100','01000','01000','01000'],'8':['01110','10001','10001','01110','10001','10001','01110'],'9':['01110','10001','10001','01111','00001','00010','01100'],
+        'A':['01110','10001','10001','11111','10001','10001','10001'],'C':['01110','10001','10000','10000','10000','10001','01110'],'D':['11100','10010','10001','10001','10001','10010','11100'],'E':['11111','10000','10000','11110','10000','10000','11111'],'F':['11111','10000','10000','11110','10000','10000','10000'],'I':['111','010','010','010','010','010','111'],'M':['10001','11011','10101','10101','10001','10001','10001'],'N':['10001','11001','10101','10011','10001','10001','10001'],'O':['01110','10001','10001','10001','10001','10001','01110'],'P':['11110','10001','10001','11110','10000','10000','10000'],'R':['11110','10001','10001','11110','10100','10010','10001'],'S':['01111','10000','10000','01110','00001','00001','11110'],'T':['11111','00100','00100','00100','00100','00100','00100'],'U':['10001','10001','10001','10001','10001','10001','01110'],'V':['10001','10001','10001','10001','10001','01010','00100'],'Y':['10001','10001','01010','00100','00100','00100','00100'],
+        '€':['00111','01000','11110','01000','11110','01000','00111'],',':['00','00','00','00','00','01','10'],'.':['0','0','0','0','0','0','1'],':':['0','1','0','0','0','1','0'],'!':['1','1','1','1','1','0','1'],'-':['000','000','000','111','000','000','000'],' ':['00','00','00','00','00','00','00'],
+        '✓':['0000000','0000001','0000011','1000110','1101100','0111000','0010000']};
+    var F3 = {A:['010','101','111','101','101'],B:['110','101','110','101','110'],C:['011','100','100','100','011'],D:['110','101','101','101','110'],E:['111','100','110','100','111'],F:['111','100','110','100','100'],G:['011','100','101','101','011'],H:['101','101','111','101','101'],I:['111','010','010','010','111'],J:['001','001','001','101','010'],K:['101','101','110','101','101'],L:['100','100','100','100','111'],M:['10001','11011','10101','10001','10001'],N:['1001','1101','1011','1001','1001'],O:['010','101','101','101','010'],P:['110','101','110','100','100'],Q:['010','101','101','110','011'],R:['110','101','110','101','101'],S:['011','100','010','001','110'],T:['111','010','010','010','010'],U:['101','101','101','101','111'],V:['101','101','101','101','010'],W:['10001','10001','10101','11011','10001'],X:['101','101','010','101','101'],Y:['101','101','010','010','010'],Z:['111','001','010','100','111'],
+        '0':['111','101','101','101','111'],'1':['010','110','010','010','111'],'2':['110','001','010','100','111'],'3':['110','001','010','001','110'],'4':['101','101','111','001','001'],'5':['111','100','110','001','110'],'6':['011','100','111','101','111'],'7':['111','001','010','010','010'],'8':['111','101','111','101','111'],'9':['111','101','111','001','110'],',':['0','0','0','1','1'],'.':['0','0','0','0','1'],'+':['000','010','111','010','000'],'-':['000','000','111','000','000'],'€':['011','100','110','100','011'],' ':['0','0','0','0','0']};
+    var W = 64, H = 16;
+    function norm(s) { return String(s == null ? '' : s).normalize('NFD').replace(/[̀-ͯ]/g, '').toUpperCase(); }
+    function eur(n) { return (Math.round((+n || 0) * 100) / 100).toFixed(2).replace('.', ','); }
+    function Img() {
+        var p = new Uint8Array(W * H * 3), o = { p: p };
+        o.px = function (x, y, c) { x |= 0; y |= 0; if (x < 0 || x >= W || y < 0 || y >= H) return; var i = (y * W + x) * 3; p[i] = c[0]; p[i + 1] = c[1]; p[i + 2] = c[2]; };
+        o.tw = function (s, F) { F = F || F5; var w = 0; Array.from(norm(s)).forEach(function (ch) { var g = F[ch] || F[' ']; w += g[0].length + 1; }); return Math.max(0, w - 1); };
+        o.t = function (s, x, y, c, F) { F = F || F5; Array.from(norm(s)).forEach(function (ch) { var g = F[ch] || F[' ']; g.forEach(function (r, j) { for (var i = 0; i < r.length; i++) if (r[i] === '1') o.px(x + i, y + j, typeof c === 'function' ? c(x + i, y + j) : c); }); x += g[0].length + 1; }); return x; };
+        o.hl = function (x0, x1, y, c) { for (var x = x0; x <= x1; x++) o.px(x, y, c); };
+        return o;
+    }
+    var K = { y: [255, 214, 10], w: [235, 240, 245], g: [150, 160, 175], gr: [34, 197, 94], gr2: [134, 239, 172], r: [239, 68, 68], rd: [110, 18, 18], b: [37, 99, 235], o: [245, 158, 11], bl: [59, 130, 246] };
+    function hue(h) { function f(n) { var k = (n + h / 60) % 6; return Math.round(255 * (1 - Math.max(0, Math.min(k, 4 - k, 1)))); } return [f(5), f(3), f(1)]; }
+    function fit(s, max, F) { var t = norm(s), I = Img(); while (t.length > 1 && I.tw(t, F) > max) t = t.slice(0, -1); return t; }
+
+    /* ══════ Écrans ══════ */
+    var SC = {
+        logo: function () { var fr = []; for (var k = 0; k < 8; k++) { var I = Img(); for (var y = 0; y < 16; y++) for (var x = 0; x < 21; x++) { var dx = x - 10, dy = y - 7.5, r = Math.hypot(dx, dy); if (r < 7.8 && r > 5.7) I.px(x + 1, y, K.b); if (r < 5.2 && r > 2.5 && !(dx > 1.2 && Math.abs(dy) < 2.3)) I.px(x + 1, y, K.o); }
+            var xx = 26; 'COVO'.split('').forEach(function (ch, i) { var bob = Math.round(Math.sin((k / 8) * Math.PI * 2 + i * 0.9)); xx = I.t(ch, xx, 4 + bob, i % 2 ? K.bl : K.o); }); fr.push({ I: I, d: 140 }); } return { fr: fr, cap: 'Repos : logo COVO' }; },
+        clock: function () { var I = Img(), d = new Date(), hm = ('0' + d.getHours()).slice(-2) + ':' + ('0' + d.getMinutes()).slice(-2); I.t(hm, Math.round((W - I.tw(hm)) / 2), 4, K.w); return { fr: [{ I: I, d: 0 }], cap: 'Repos : heure', native: 'clock' }; },
+        off: function () { return { fr: [{ I: Img(), d: 0 }], cap: 'Repos : éteint', native: 'off' }; },
+        total: function (a, n) { var I = Img(); I.t('A PAYER', 1, 1, K.g, F3); if (n) { var s = n + ' ART.'; I.t(s, W - I.tw(s, F3) - 1, 1, K.g, F3); } var v = eur(a) + '€'; I.t(v, W - I.tw(v) - 1, 8, K.y); return { fr: [{ I: I, d: 0 }], cap: 'Total ' + eur(a) + ' €' }; },
+        item: function (name, price, a) { var I = Img(), pr = '+' + eur(price), pw = I.tw(pr, F3); I.t(fit(name, W - pw - 4, F3), 1, 1, K.w, F3); I.t(pr, W - pw - 1, 1, K.gr2, F3); I.hl(0, W - 1, 7, [25, 35, 55]); var v = eur(a) + '€'; I.t('TOTAL', 1, 10, K.g, F3); I.t(v, W - I.tw(v) - 1, 8, K.y); return { fr: [{ I: I, d: 0 }], cap: 'Article : ' + name }; },
+        ko: function (a) { var fr = [], v = eur(a) + '€'; [1, 0, 1, 0].forEach(function (on) { var I = Img(), w = I.tw(v), x = Math.round((W - w) / 2), c = on ? [255, 45, 45] : K.rd; I.t(v, x, 1, on ? K.r : K.rd); I.hl(x - 2, x + w + 1, 4, c); I.hl(x - 2, x + w + 1, 5, c); I.t('REFUSE', Math.round((W - I.tw('REFUSE', F3)) / 2), 10, on ? K.r : K.rd, F3); fr.push({ I: I, d: 350 }); }); return { fr: fr, cap: 'Paiement refusé' }; },
+        ok: function (dur) { var fr = []; for (var k = 0; k < 4; k++) { var I = Img(); I.t('✓', 1, 4, k % 2 ? K.gr : K.gr2); I.t('PAIEMENT', 12, 0, K.gr2); I.t('ACCEPTE', 15, 9, K.gr2); fr.push({ I: I, d: Math.round(dur * 600 / 4) }); }
+            for (var j = 0; j < 6; j++) { var J = Img(), m = 'MERCI !', x = Math.round((W - J.tw(m)) / 2); (function (j) { J.t(m, x, 4, function (px) { return hue((px * 7 + j * 60) % 360); }); })(j); fr.push({ I: J, d: Math.round(dur * 400 / 6) }); } return { fr: fr, cap: 'Paiement accepté' }; },
+        cash: function (rec, a) { var r = Math.max(0, rec - a), A = Img(), s1 = eur(rec) + '€', s2 = eur(r) + '€'; A.t('RECU', 1, 1, K.g, F3); A.t(s1, W - A.tw(s1) - 1, 0, K.w); A.t('RENDU', 1, 10, K.g, F3); A.t(s2, W - A.tw(s2) - 1, 9, K.gr);
+            var B = Img(); B.t('A RENDRE', Math.round((W - B.tw('A RENDRE', F3)) / 2), 0, K.g, F3); B.t(s2, Math.round((W - B.tw(s2)) / 2), 7, K.gr); return { fr: [{ I: A, d: 2600 }, { I: B, d: 1600 }], cap: 'Reçu ' + eur(rec) + ' € · rendu ' + eur(r) + ' €' }; },
+        mire: function () { var I = Img(); for (var i = 0; i < 3; i++) for (var j = 0; j < 3; j++) { I.px(i, j, [255, 0, 0]); I.px(W - 1 - i, j, [0, 255, 0]); I.px(i, H - 1 - j, [0, 0, 255]); I.px(W - 1 - i, H - 1 - j, [255, 255, 255]); } I.hl(0, W - 1, 7, [255, 255, 0]); I.t('64X16', 22, 9, K.w, F3); return { fr: [{ I: I, d: 0 }], cap: 'Mire de test' }; }
+    };
+    // un « écran » voyage entre fenêtres sous forme de description : { k:'total', a:12.5, n:3 }
+    function build(sp) {
+        switch (sp.k) {
+            case 'total': return SC.total(sp.a, sp.n); case 'item': return SC.item(sp.name, sp.p, sp.a); case 'ko': return SC.ko(sp.a);
+            case 'ok': return SC.ok(sp.dur || 5); case 'cash': return SC.cash(sp.r, sp.a); case 'mire': return SC.mire();
+            case 'clock': return SC.clock(); case 'off': return SC.off(); default: return SC.logo();
+        }
+    }
+
+    /* ══════ Encodage PNG / GIF ══════ */
+    var cnv = document.createElement('canvas'); cnv.width = W; cnv.height = H; var g2 = cnv.getContext('2d');
+    function png(I) { var d = g2.createImageData(W, H); for (var i = 0, j = 0; i < W * H; i++, j += 3) { d.data[i * 4] = I.p[j]; d.data[i * 4 + 1] = I.p[j + 1]; d.data[i * 4 + 2] = I.p[j + 2]; d.data[i * 4 + 3] = 255; } g2.putImageData(d, 0, 0);
+        return new Promise(function (res) { cnv.toBlob(function (b) { b.arrayBuffer().then(function (a) { res(new Uint8Array(a)); }); }, 'image/png'); }); }
+    function lzw(ix, min) { var clear = 1 << min, eoi = clear + 1, size = min + 1, next = eoi + 1, dict = new Map(), bytes = [], acc = 0, bits = 0;
+        function emit(c) { acc |= c << bits; bits += size; while (bits >= 8) { bytes.push(acc & 255); acc >>>= 8; bits -= 8; } }
+        emit(clear); var pre = ix[0];
+        for (var i = 1; i < ix.length; i++) { var k = ix[i], key = pre << 8 | k, v = dict.get(key); if (v !== undefined) { pre = v; continue; }
+            emit(pre); if (next === 4096) { emit(clear); dict.clear(); next = eoi + 1; size = min + 1; } else { if (next >= (1 << size)) size++; dict.set(key, next++); } pre = k; }
+        emit(pre); emit(eoi); if (bits > 0) bytes.push(acc & 255); return bytes; }
+    function gif(frames) {
+        var cnt = new Map(); frames.forEach(function (f) { for (var j = 0; j < f.I.p.length; j += 3) { var k = (f.I.p[j] >> 3) << 10 | (f.I.p[j + 1] >> 3) << 5 | (f.I.p[j + 2] >> 3); cnt.set(k, (cnt.get(k) || 0) + 1); } });
+        var keys = Array.from(cnt.keys()).sort(function (a, b) { return cnt.get(b) - cnt.get(a); }); if (keys.indexOf(0) < 0) keys.unshift(0); keys = keys.slice(0, 256);
+        var idx = new Map(keys.map(function (k, i) { return [k, i]; }));
+        function near(k) { if (idx.has(k)) return idx.get(k); var r = (k >> 10) & 31, g = (k >> 5) & 31, b = k & 31, bi = 0, bd = 1e9; keys.forEach(function (q, i) { var d = Math.pow(r - ((q >> 10) & 31), 2) + Math.pow(g - ((q >> 5) & 31), 2) + Math.pow(b - (q & 31), 2); if (d < bd) { bd = d; bi = i; } }); idx.set(k, bi); return bi; }
+        var out = []; function w16(n) { out.push(n & 255, (n >> 8) & 255); } function str(s) { for (var i = 0; i < s.length; i++) out.push(s.charCodeAt(i)); }
+        str('GIF89a'); w16(W); w16(H); out.push(0xF7, 0, 0);
+        for (var i = 0; i < 256; i++) { var k = keys[i]; if (k == null) out.push(0, 0, 0); else out.push(((k >> 10) & 31) * 255 / 31 | 0, ((k >> 5) & 31) * 255 / 31 | 0, (k & 31) * 255 / 31 | 0); }
+        out.push(0x21, 0xFF, 0x0B); str('NETSCAPE2.0'); out.push(3, 1, 0, 0, 0);
+        frames.forEach(function (f) { var ix = new Uint8Array(W * H); for (var i = 0, j = 0; i < W * H; i++, j += 3) ix[i] = near((f.I.p[j] >> 3) << 10 | (f.I.p[j + 1] >> 3) << 5 | (f.I.p[j + 2] >> 3));
+            out.push(0x21, 0xF9, 4, 0x04); w16(Math.max(2, Math.round(f.d / 10))); out.push(0, 0, 0x2C); w16(0); w16(0); w16(W); w16(H); out.push(0, 8);
+            var lz = lzw(ix, 8); for (var o = 0; o < lz.length; o += 255) { var n = Math.min(255, lz.length - o); out.push(n); for (var q = 0; q < n; q++) out.push(lz[o + q]); } out.push(0); });
+        out.push(0x3B); return new Uint8Array(out);
+    }
+
+    /* ══════ Bluetooth ══════ */
+    var ch = null; try { ch = new BroadcastChannel('covo-led'); } catch (e) {}
+    function post(m) { try { if (ch) ch.postMessage(m); } catch (e) {} }
+    var remote = { at: 0, app: '', name: '' }, lastSpec = null, logL = [];
+    function log(m) { logL.unshift(new Date().toLocaleTimeString('fr-FR') + ' · ' + m); logL = logL.slice(0, 30); var l = document.querySelector('#covo-toolbox .tb-led .lg'); if (l) l.textContent = logL.slice(0, 6).join('\n'); }
+    var LED = (function () {
+        var dev = null, wch = null, nch = null, manual = false, busy = false, pending = null, ackRes = null, lastKey = '', lastMs = 0, sendKey = '', sendAt = 0, powered = false;
+        var T = new Uint32Array(256); for (var n = 0; n < 256; n++) { var c = n; for (var k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; T[n] = c >>> 0; }
+        function crc32(b) { var c = 0xFFFFFFFF; for (var i = 0; i < b.length; i++) c = T[(c ^ b[i]) & 255] ^ (c >>> 8); return (c ^ 0xFFFFFFFF) >>> 0; }
+        function le(n, k) { var a = []; for (var i = 0; i < k; i++) a.push((n >>> (8 * i)) & 255); return a; }
+        function write(bytes) { var p = Promise.resolve(); for (var o = 0; o < bytes.length; o += 244) (function (s) { p = p.then(function () { return wch.writeValueWithResponse ? wch.writeValueWithResponse(s) : wch.writeValue(s); }); })(bytes.subarray(o, o + 244)); return p; }
+        function waitAck(ms) { return new Promise(function (r) { var t = setTimeout(function () { ackRes = null; r(false); }, ms); ackRes = function (v) { clearTimeout(t); ackRes = null; r(v); }; }); }
+        function cmd(a) { return wch ? write(new Uint8Array(a)).catch(function (e) { log('❌ ' + e.message); }) : Promise.resolve(); }
+        function sendFile(data, isGif) {
+            var size = le(data.length, 4), crc = le(crc32(data), 4), p = Promise.resolve();
+            for (var pos = 0, w = 0; pos < data.length; pos += 12288, w++) (function (pos, w) { p = p.then(function () {
+                var chunk = data.subarray(pos, pos + 12288), head = [isGif ? 3 : 2, 0, w ? 2 : 0].concat(size, crc, [isGif ? 2 : 0, 0]), len = 2 + head.length + chunk.length;
+                var msg = new Uint8Array(len); msg.set([len & 255, (len >> 8) & 255].concat(head)); msg.set(chunk, 2 + head.length);
+                var ack = nch ? waitAck(2500) : Promise.resolve(true); return write(msg).then(function () { return ack; });
+            }); })(pos, w);
+            return p;
+        }
+        function show(sp) {
+            if (!wch) return; var key = JSON.stringify(sp), once = /^(ok|ko|cash|mire)$/.test(sp.k);
+            if (!once && (key === lastKey || (busy && key === sendKey))) return;                 // déjà affiché / en cours
+            if (once && key === sendKey && Date.now() - sendAt < 1500) return;                   // même événement reçu deux fois
+            if (pending && JSON.stringify(pending) === key) return;
+            pending = sp; if (busy) return; busy = true;
+            (function next() {
+                if (!pending || !wch) { busy = false; return; }
+                var s = pending; pending = null; sendKey = JSON.stringify(s); sendAt = Date.now(); var t0 = performance.now(), sc = build(s), c = cfg(), job;
+                if (sc.native === 'clock') { var d = new Date(); job = cmd([8, 0, 1, 0x80, d.getHours(), d.getMinutes(), d.getSeconds(), 0]).then(function () { return cmd([11, 0, 6, 1, 1, 1, 0, d.getFullYear() % 100, d.getMonth() + 1, d.getDate(), (d.getDay() + 6) % 7 + 1]); }); }
+                else if (sc.native === 'off') { powered = false; job = cmd([5, 0, 7, 1, 0]); }
+                else { var pre = c.power && !powered ? cmd([5, 0, 7, 1, 1]).then(function () { powered = true; }) : Promise.resolve();
+                    job = pre.then(function () { return sc.fr.length > 1 ? gif(sc.fr) : png(sc.fr[0].I); }).then(function (b) { return sendFile(b, sc.fr.length > 1); }); }
+                job.then(function () { lastKey = JSON.stringify(s); lastMs = Math.round(performance.now() - t0); log(sc.cap + ' · ' + lastMs + ' ms'); syncTb(); })
+                   .catch(function (e) { log('❌ envoi : ' + e.message); })
+                   .then(next);
+            })();
+        }
+        function open() {
+            ui();
+            return dev.gatt.connect().then(function (s) {
+                var c = cfg();
+                return s.getPrimaryService(c.svc).catch(function () { return s.getPrimaryServices().then(function (L) { var f = L.filter(function (x) { return /fa/.test(x.uuid); })[0]; if (!f) throw new Error('service de la bande introuvable'); return f; }); })
+                    .then(function (sv) { return sv.getCharacteristic(c.wrc).then(function (w) { wch = w; return sv.getCharacteristic(c.ntc).then(function (n) { nch = n; return n.startNotifications().then(function () {
+                        n.addEventListener('characteristicvaluechanged', function (e) { var v = new Uint8Array(e.target.value.buffer); if (v.length >= 5 && v[0] === 5 && ackRes) ackRes(true); });
+                    }); }).catch(function () { nch = null; }); }); });
+            }).then(function () {
+                var c = cfg(), d = new Date();
+                return cmd([8, 0, 1, 0x80, d.getHours(), d.getMinutes(), d.getSeconds(), 0]).then(function () { return cmd([5, 0, 4, 0x80, c.lum]); }).then(function () { return c.flip ? cmd([5, 0, 6, 0x80, 2]) : null; });
+            }).then(function () {
+                try { localStorage.setItem('covo_led_dev', dev.id); } catch (e) {}
+                lastKey = ''; powered = false; log('✅ connectée à ' + (dev.name || 'la bande')); announce(); ui();
+                show(lastSpec || restSpec());
+            });
+        }
+        function connect() {
+            if (!navigator.bluetooth) { alert('Le Bluetooth n’est pas disponible ici.\n\n• PC : Chrome ou Edge (ou le logiciel COVO Pro pour Windows, version 1.4.1 ou plus).\n• Android : Chrome.\n• iPhone : non pris en charge par Apple.'); return; }
+            var c = cfg(), opt = [c.svc, '0000fa00-0000-1000-8000-00805f9b34fb'];
+            manual = false;
+            navigator.bluetooth.requestDevice({ filters: [{ namePrefix: 'LED' }, { services: [c.svc] }], optionalServices: opt })
+                .catch(function (e) { if (/cancel|annul/i.test(e.message) || e.name === 'NotFoundError') throw e; return navigator.bluetooth.requestDevice({ acceptAllDevices: true, optionalServices: opt }); })
+                .then(function (d) { dev = d; dev.addEventListener('gattserverdisconnected', lost); return open(); })
+                .catch(function (e) { if (e && e.name !== 'NotFoundError') log('❌ ' + e.message); ui(); });
+        }
+        function lost() {
+            wch = nch = null; announce(); ui();
+            if (manual || !dev) return; log('⚠️ connexion perdue — reconnexion…');
+            var i = 0; (function retry() { if (manual || !dev || wch) return; if (++i > 6) { log('Reconnexion impossible : cliquez sur Connecter'); ui(); return; }
+                setTimeout(function () { open().catch(retry); }, 800 * i); })();
+        }
+        function auto() {
+            try {
+                if (!navigator.bluetooth || !navigator.bluetooth.getDevices) return; var id = localStorage.getItem('covo_led_dev'); if (!id) return;
+                if (remote.at && Date.now() - remote.at < 6000) return;      // une autre fenêtre tient déjà la bande
+                navigator.bluetooth.getDevices().then(function (L) { var d = L.filter(function (x) { return x.id === id; })[0]; if (!d) return; dev = d; dev.addEventListener('gattserverdisconnected', lost);
+                    if (d.watchAdvertisements) { var ac = new AbortController(); d.addEventListener('advertisementreceived', function () { ac.abort(); if (!wch) open().catch(function () {}); }, { once: true }); d.watchAdvertisements({ signal: ac.signal }).catch(function () { open().catch(function () {}); }); }
+                    else open().catch(function () {}); }).catch(function () {});
+            } catch (e) {}
+        }
+        function disc() { manual = true; try { localStorage.removeItem('covo_led_dev'); } catch (e) {} try { if (dev && dev.gatt.connected) dev.gatt.disconnect(); } catch (e) {} dev = null; wch = nch = null; announce(); ui(); log('🔌 déconnectée'); }
+        function cmd2(a) { if (a[2] === 7) powered = !!a[4]; return cmd(a); }
+        return { connect: connect, disc: disc, show: show, cmd: cmd2, auto: auto, on: function () { return !!wch; }, name: function () { return dev && dev.name || 'Bande LED'; }, ms: function () { return lastMs; }, wait: function () { return !!dev && !wch && !manual; } };
+    })();
+
+    /* ══════ Partage entre fenêtres : celle qui tient la bande affiche ce que les autres envoient ══════ */
+    function announce() { post({ t: 'st', on: LED.on(), app: APPN, name: LED.name() }); }
+    if (ch) ch.onmessage = function (e) {
+        var m = e.data || {};
+        if (m.t === 'show' && LED.on()) LED.show(m.sp);
+        else if (m.t === 'who' && LED.on()) announce();
+        else if (m.t === 'st') { if (m.on) { remote.at = Date.now(); remote.app = m.app; remote.name = m.name; } else remote.at = 0; ui(); }
+        else if (m.t === 'cmd' && LED.on()) LED.cmd(m.a);
+    };
+    setInterval(function () { if (LED.on()) announce(); else post({ t: 'who' }); }, 3000);
+    function display(sp) { lastSpec = sp; if (LED.on()) LED.show(sp); else post({ t: 'show', sp: sp }); }
+    function command(a) { if (LED.on()) LED.cmd(a); else post({ t: 'cmd', a: a }); }
+    function connected() { return LED.on() || (remote.at && Date.now() - remote.at < 7000); }
+    function restSpec() { return { k: cfg().rest }; }
+
+    /* ══════ Caisse : panier, paiements ══════ */
+    function C() { try { return Array.isArray(cart) ? cart : null; } catch (e) { return null; } }
+    function lineTotal(l) { try { if (typeof _cartLineTotal === 'function') return +_cartLineTotal(l) || 0; } catch (e) {} try { if (typeof cxLineTotal === 'function') return +cxLineTotal(l) || 0; } catch (e) {} return (+l.price || 0) * (+l.quantity || 0); }
+    function cartTotal(L) { try { if (APP === 'caisse' && typeof cxCartTotal === 'function') return +cxCartTotal() || 0; } catch (e) {} return L.reduce(function (s, l) { return s + lineTotal(l); }, 0); }
+    function cartCount(L) { return L.reduce(function (s, l) { return s + (l.unitType === 'kg' ? 1 : (+l.quantity || 0)); }, 0); }
+    var prev = null, holdUntil = 0, tm = 0, payBusyUntil = 0;
+    function active() { try { return document.hasFocus(); } catch (e) { return document.visibilityState === 'visible'; } }   // la fenêtre où l'on travaille
+    function later(ms) { clearTimeout(tm); tm = setTimeout(function () { holdUntil = 0; prev = null; tick(true); }, ms); }
+    function tick(force) {
+        if (APP === 'sat' || !connected()) { prev = null; return; }
+        var L = C(); if (!L) return;
+        var c = cfg(), qty = {}, sig = '';
+        L.forEach(function (l) { var k = String(l.id) + (l.unitType === 'kg' ? 'kg' : ''); qty[k] = (qty[k] || 0) + (+l.quantity || 0); });
+        var tot = cartTotal(L); sig = JSON.stringify(qty) + '|' + tot.toFixed(2);
+        if (!force && prev && prev.sig === sig) return;
+        var old = prev; prev = { sig: sig, qty: qty };
+        if (Date.now() < holdUntil || Date.now() < payBusyUntil) return;     // écran de paiement en cours
+        if (!active() && !force) return;                                      // seule la fenêtre au premier plan montre son panier
+        if (!L.length) { display(restSpec()); return; }
+        if (!c.live) return;
+        var added = null;
+        if (old && c.item) Object.keys(qty).forEach(function (k) { if ((qty[k] || 0) > (old.qty[k] || 0)) added = k; });
+        if (added) {
+            var l = L.filter(function (x) { return String(x.id) + (x.unitType === 'kg' ? 'kg' : '') === added; }).pop();
+            if (l) { var up = l.unitType === 'kg' ? lineTotal(l) : (lineTotal(l) / (+l.quantity || 1)); display({ k: 'item', name: l.name, p: Math.round(up * 100) / 100, a: Math.round(tot * 100) / 100 }); holdUntil = Date.now() + 1500; later(1500); return; }
+        }
+        display({ k: 'total', a: Math.round(tot * 100) / 100, n: cartCount(L) });
+    }
+    function payShow(sp, ms) { payBusyUntil = Date.now() + ms; display(sp); clearTimeout(tm); tm = setTimeout(function () { payBusyUntil = 0; prev = null; tick(true); }, ms); }
+    function onPaid(method, total, rec, change) {
+        if (!connected() || !cfg().pay) return;
+        if ((method === 'cash' || method === 'mixed') && change > 0.004) payShow({ k: 'cash', r: Math.round((rec || total + change) * 100) / 100, a: Math.round(total * 100) / 100 }, 12000);
+        else payShow({ k: 'ok', dur: cfg().dur }, cfg().dur * 1000 + 400);
+    }
+    function onRefused(total) { if (!connected() || !cfg().pay) return; var L = C() || []; payShow({ k: 'ko', a: Math.round((total != null ? total : cartTotal(L)) * 100) / 100 }, 6000); }
+    function hooks() {
+        // Caisse Pro : la vente est finalisée ici (après les vérifications)
+        var f = window._cxFinalizeSale;
+        if (typeof f === 'function' && !f._led) { var w = function (args) { var r = f.apply(this, arguments); try { var a = args || {}, rc = +a.receivedCash || 0, chg = +a.change || 0; onPaid(a.method, +a.total || 0, +a.received || rc, chg); } catch (e) {} return r; }; w._led = true; window._cxFinalizeSale = w; }
+        // Messages « montant insuffisant / plafond » = paiement refusé
+        var t = window.showScanToast;
+        if (typeof t === 'function' && !t._led) { var wt = function (msg) { try { if (/montant (re[cç]u|total) insuffisant|plafond cr[ée]dit|paiement refus/i.test(String(msg))) onRefused(); } catch (e) {} return t.apply(this, arguments); }; wt._led = true; window.showScanToast = wt; }
+    }
+    // COVO Pro : nouvelle vente enregistrée dans cette fenêtre
+    var seenSale = 0;
+    function watchSales() {
+        if (APP !== 'covo') return; var S = null; try { S = salesHistory; } catch (e) {} if (!Array.isArray(S)) return;
+        var s = S[S.length - 1], id = s ? (+s.id || 0) : 0; if (!seenSale) { seenSale = id || 1; return; } if (!s || id <= seenSale) return; seenSale = id;
+        if (Date.now() - id > 20000) return;
+        var m = s.method, chg = +s.change || 0, rec = +s.received || +s.receivedCash || 0;
+        if (m === 'credit' || m === 'echel' || m === 'points') return onPaid('cb', +s.total || 0, 0, 0);
+        onPaid(m, +s.total || 0, rec, chg);
+    }
+    // Terminal SumUp : refus / annulation affichés dans sa fenêtre
+    var sumKo = null;
+    function watchSumup() { var o = $('sumup-pay-ov'); if (!o) { sumKo = null; return; } if (sumKo === o) return; var tx = o.textContent || ''; if (/refus|annul|n.a pas accept|impossible|pas de r[ée]ponse/i.test(tx) && !/paiement accept/i.test(tx)) { sumKo = o; onRefused(); } }
+    setInterval(function () { hooks(); watchSales(); watchSumup(); tick(false); }, 250);
+    window.addEventListener('focus', function () { prev = null; tick(true); });
+
+    /* ══════ Boîte à outils → ⚙️ Réglages → 💡 Bande LED ══════ */
+    var CSS = '#covo-toolbox .tb-led .st{display:flex;gap:9px;align-items:center;background:var(--bg-card,#fff);border:1.5px solid var(--tb-line,rgba(0,0,0,.12));border-radius:12px;padding:8px 10px;margin-bottom:7px}'
+        + '#covo-toolbox .tb-led .st small{display:block;font-size:.66rem;color:var(--tb-mute,#64748b);line-height:1.25}#covo-toolbox .tb-led .st b{font-size:.76rem}'
+        + '#covo-toolbox .tb-led .dot{width:10px;height:10px;border-radius:50%;background:#ef4444;flex:none}#covo-toolbox .tb-led .dot.ok{background:#22c55e;box-shadow:0 0 0 4px rgba(34,197,94,.2)}#covo-toolbox .tb-led .dot.wait{background:#f59e0b;animation:ledBl 1s infinite}@keyframes ledBl{50%{opacity:.3}}'
+        + '#covo-toolbox .tb-led button{height:32px;border-radius:9px;border:1.5px solid var(--tb-line,rgba(0,0,0,.12));background:var(--bg-card,#fff);color:var(--tb-ink,#10231c);font-weight:800;font-size:.68rem;cursor:pointer;padding:0 8px}'
+        + '#covo-toolbox .tb-led button.pri{background:linear-gradient(135deg,#2563eb,#1e40af);color:#fff;border-color:transparent}#covo-toolbox .tb-led .seg{display:grid;grid-auto-flow:column;grid-auto-columns:1fr;gap:4px;margin-bottom:6px}#covo-toolbox .tb-led .seg button.on{background:linear-gradient(135deg,var(--tb-a,#059669),var(--tb-b,#064e3b));color:#fff;border-color:transparent}'
+        + '#covo-toolbox .tb-led .op{display:flex;align-items:center;gap:7px;font-size:.7rem;font-weight:700;color:var(--tb-ink,#334155);padding:3px 2px;cursor:pointer}#covo-toolbox .tb-led .op input{width:15px;height:15px;flex:none}'
+        + '#covo-toolbox .tb-led .lb{font-size:.64rem;font-weight:900;color:var(--tb-mute,#64748b);margin:6px 2px 3px;text-transform:uppercase;letter-spacing:.04em}#covo-toolbox .tb-led .rw{display:flex;gap:4px;flex-wrap:wrap}'
+        + '#covo-toolbox .tb-led details{margin-top:6px}#covo-toolbox .tb-led summary{cursor:pointer;font-size:.7rem;font-weight:800;color:var(--tb-mute,#475569)}#covo-toolbox .tb-led input[type=text]{width:100%;height:28px;border-radius:7px;border:1.5px solid var(--tb-line,rgba(0,0,0,.12));padding:0 6px;font-size:.62rem;margin:2px 0;background:var(--bg-card,#fff);color:inherit}'
+        + '#covo-toolbox .tb-led .lg{white-space:pre-wrap;font:600 .6rem/1.35 ui-monospace,Consolas,monospace;color:var(--tb-mute,#64748b);margin-top:5px;max-height:70px;overflow:auto}';
+    function css() { if ($('led-css')) return; var s = document.createElement('style'); s.id = 'led-css'; s.textContent = CSS; document.head.appendChild(s); }
+    function ui() { syncTb(); }
+    function syncTb() {
+        var box = document.querySelector('#covo-toolbox .tb-led'); if (!box) return; var c = cfg();
+        var on = LED.on(), rem = !on && remote.at && Date.now() - remote.at < 7000, wait = LED.wait();
+        box.querySelector('.dot').className = 'dot' + (on || rem ? ' ok' : wait ? ' wait' : '');
+        box.querySelector('.st b').textContent = on ? 'Connectée' : rem ? 'Connectée via ' + remote.app : wait ? 'Connexion…' : 'Non connectée';
+        box.querySelector('.st small').textContent = on ? LED.name() + (LED.ms() ? ' · dernier envoi ' + LED.ms() + ' ms' : '') : rem ? (remote.name || 'Bande LED') + ' · les montants de cette fenêtre lui sont transmis' : 'Bluetooth · Chrome / Edge (PC, Android) ou COVO Windows';
+        box.querySelector('[data-l=co]').style.display = on || rem ? 'none' : ''; box.querySelector('[data-l=deco]').style.display = on ? '' : 'none';
+        ['live', 'item', 'pay'].forEach(function (k) { var i = box.querySelector('[data-o=' + k + ']'); if (i) i.checked = c[k]; });
+        box.querySelectorAll('[data-rest]').forEach(function (b) { b.classList.toggle('on', b.getAttribute('data-rest') === c.rest); });
+        box.querySelectorAll('[data-dur]').forEach(function (b) { b.classList.toggle('on', +b.getAttribute('data-dur') === c.dur); });
+        var pw = box.querySelector('[data-l=pwr]'); if (pw) pw.textContent = c.power ? '⏻ Éteindre' : '⏻ Allumer';
+        var l = box.querySelector('.lg'); if (l) l.textContent = logL.slice(0, 6).join('\n');
+    }
+    function tbUI() {
+        var pane = document.querySelector('#covo-toolbox .tb-inp'); if (!pane) return;
+        if (!pane.querySelector('.tb-led')) {
+            css(); var c = cfg();
+            var d = document.createElement('div'); d.className = 'tb-sec tb-led';
+            d.innerHTML = '<div class="tb-inp-h">💡 Bande LED de caisse</div>'
+                + '<div class="st"><span class="dot"></span><div style="flex:1;min-width:0"><b>Non connectée</b><small></small></div><button type="button" class="pri" data-l="co">🔵 Connecter</button><button type="button" data-l="deco">Déconnecter</button></div>'
+                + '<label class="op"><input type="checkbox" data-o="live"> Total du panier en direct (COVO Pro, Caisse Pro)</label>'
+                + '<label class="op"><input type="checkbox" data-o="item"> Article ajouté pendant 1,5 s</label>'
+                + '<label class="op"><input type="checkbox" data-o="pay"> Paiement accepté / refusé, monnaie à rendre</label>'
+                + '<div class="lb">Au repos</div><div class="seg"><button type="button" data-rest="logo">Logo</button><button type="button" data-rest="clock">Heure</button><button type="button" data-rest="off">Éteint</button></div>'
+                + '<div class="lb">« Paiement accepté » pendant</div><div class="seg"><button type="button" data-dur="3">3 s</button><button type="button" data-dur="5">5 s</button><button type="button" data-dur="8">8 s</button></div>'
+                + '<div class="lb">Luminosité <span data-l="lv">' + c.lum + ' %</span></div><input type="range" min="5" max="100" value="' + c.lum + '" data-l="lum" style="width:100%">'
+                + '<div class="rw" style="margin-top:6px"><button type="button" data-l="mire">🧪 Mire</button><button type="button" data-l="flip">🔄 Retourner 180°</button><button type="button" data-l="pwr">⏻ Éteindre</button><button type="button" data-l="ko" title="Afficher « paiement refusé » avec le total du panier (terminal non relié)">🟥 Refusé</button></div>'
+                + '<details><summary>⚙️ Avancé (Bluetooth)</summary><input type="text" data-a="svc" title="Service"><input type="text" data-a="wrc" title="Écriture"><input type="text" data-a="ntc" title="Réponses"><div class="rw" style="margin-top:4px"><button type="button" data-l="asave">💾 Enregistrer</button><button type="button" data-l="adef">Par défaut</button></div></details>'
+                + '<div class="lg"></div>';
+            pane.insertBefore(d, pane.querySelector('.tb-ft'));
+            d.addEventListener('mousedown', function (e) { if (e.target.closest('button')) e.preventDefault(); });
+            d.addEventListener('click', function (e) {
+                var b = e.target.closest('button'); if (!b) return; e.stopPropagation(); var a = b.getAttribute('data-l'), c = cfg();
+                if (b.hasAttribute('data-rest')) { setCfg({ rest: b.getAttribute('data-rest') }); var L = C(); if (!L || !L.length) display(restSpec()); }
+                else if (b.hasAttribute('data-dur')) setCfg({ dur: +b.getAttribute('data-dur') });
+                else if (a === 'co') LED.connect();
+                else if (a === 'deco') LED.disc();
+                else if (a === 'mire') payShow({ k: 'mire' }, 6000);
+                else if (a === 'flip') { setCfg({ flip: !c.flip }); command([5, 0, 6, 0x80, !c.flip ? 2 : 0]); }
+                else if (a === 'pwr') { setCfg({ power: !c.power }); command([5, 0, 7, 1, !c.power ? 1 : 0]); }
+                else if (a === 'ko') onRefused();
+                else if (a === 'asave') { var p = {}; d.querySelectorAll('[data-a]').forEach(function (i) { p[i.getAttribute('data-a')] = i.value.trim().toLowerCase(); }); setCfg(p); log('💾 réglages Bluetooth enregistrés — reconnectez la bande'); }
+                else if (a === 'adef') { setCfg({ svc: null, wrc: null, ntc: null }); fillAdv(); }
+                syncTb();
+            });
+            d.addEventListener('change', function (e) { var k = e.target.getAttribute('data-o'); if (k) { var p = {}; p[k] = e.target.checked; setCfg(p); prev = null; tick(true); } });
+            var lT = 0; d.addEventListener('input', function (e) { if (e.target.getAttribute('data-l') !== 'lum') return; var v = +e.target.value; d.querySelector('[data-l=lv]').textContent = v + ' %'; setCfg({ lum: v }); clearTimeout(lT); lT = setTimeout(function () { command([5, 0, 4, 0x80, v]); }, 150); });
+            function fillAdv() { var c = cfg(); d.querySelectorAll('[data-a]').forEach(function (i) { i.value = c[i.getAttribute('data-a')]; }); }
+            fillAdv();
+        }
+        syncTb();
+    }
+    window.covoLed = { connect: LED.connect, disconnect: LED.disc, show: display, connected: connected, paid: onPaid, refused: onRefused, _SC: SC, _gif: gif, _png: png, _build: build };
+    function boot() { tbUI(); setInterval(tbUI, 2000); post({ t: 'who' }); setTimeout(LED.auto, 2500); }
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot); else boot();
+})();
+</script>
+
+<script>
 /* 📦 Version de l'application (ajoutée automatiquement à chaque mise à jour de la suite COVO)
-   • petite mention « v89 » en bas à gauche ; un clic affiche les détails
+   • petite mention « v90 » en bas à gauche ; un clic affiche les détails
    • la version utilisée sur cet appareil est notée (covo_app_versions) pour le rapport de COVO Pro
    • COVO Pro : rapport « 📦 Versions de la suite » (version en ligne de chaque satellite, nouveautés, mises à jour à faire) */
 (function () {
     'use strict';
     if (window.COVO_VERSION) return;
-    var ME = { app: 'projets', name: 'Projets Pro', v: '89', date: '2026-12-02', maj: 'MAJ-89' };
+    var ME = { app: 'projets', name: 'Projets Pro', v: '90', date: '2026-12-02', maj: 'MAJ-90' };
     window.COVO_VERSION = ME;
     var MAN = {};            // copie du manifeste au moment de la mise à jour (sert hors ligne)
     var URL_MAN = '../versions.json';
