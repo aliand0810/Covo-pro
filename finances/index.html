@@ -1065,7 +1065,7 @@ return tinf_uncompress;
 })();
 </script>
 <meta charset="UTF-8">
-<meta name="covo-version" content="v87 · 2026-12-02">
+<meta name="covo-version" content="v88 · 2026-12-02">
 <style id="covo-boot">body{visibility:hidden!important}html{background:#f4f6fb}html.covo-boot-dark{background:#0b1220}</style>
 <script>
 /* Ouverture sans « page compactée » : rien n'est affiché tant que la page n'a pas tous ses styles
@@ -6843,11 +6843,22 @@ window.cpMaybeShowInstallBanner = function(){
     function selection() { return cfg().on ? order().slice(0, cfg().n) : []; }
     function nextBatch() { var t = today(); return order().filter(function (p) { return p.dailyInvAt !== t; }).slice(0, cfg().n); }
     function logs() { var L = rd(LK, []); return Array.isArray(L) ? L : []; }
+    // Historique partagé (Gestion Pro → Inventaire → Historique) : même liste que les inventaires de Gestion, synchronisée
+    function addRecord(kind, rows, snap, counts) {
+        try {
+            var names = {}; (rows || []).forEach(function (p) { names[String(p.id)] = p.name; });
+            var L = rd('covo_inventaires', []); if (!Array.isArray(L)) L = [];
+            var now = new Date().toISOString();
+            L.unshift({ id: 'INVT-' + Date.now(), date: now, recordedAt: now, caissier: uname(), counted: (rows || []).length, total: (rows || []).length, counts: counts || {}, stockSnapshot: snap || {}, names: names, kind: kind, app: ROLE === 'caisse' ? 'Caisse Pro' : ROLE === 'covo' ? 'COVO Pro' : (document.title || '').split('—')[0].trim(), fixed: cfg().fix });
+            localStorage.setItem('covo_inventaires', JSON.stringify(L.slice(0, 2000)));
+            try { if (typeof cpDriveMarkDirty === 'function') cpDriveMarkDirty(); else if (typeof window._gdTriggerAutoSave === 'function') window._gdTriggerAutoSave(); } catch (e) {}
+        } catch (e) {}
+    }
     function addLog(e) { var L = logs(); L.unshift(e); wr(LK, L.slice(0, 60)); }
     // « Ignorer » du développeur : valable aujourd'hui, tant que c'est lui qui est connecté
     function skipped() { var s = rd('covo_dinv_skip', null); return !!(s && s.day === today() && uid() && s.uid === uid()); }
     function skipToday() {
-        wr('covo_dinv_skip', { day: today(), uid: uid() });
+        wr('covo_dinv_skip', { day: today(), uid: uid() }); addRecord('skip', [], {}, {});
         addLog({ day: today(), at: new Date().toISOString(), by: uname(), app: ROLE === 'caisse' ? 'Caisse Pro' : ROLE === 'covo' ? 'COVO Pro' : document.title, n: 0, skipped: true, gaps: [] });
         toast('⏭️ Inventaire ignoré (Admin Développeur) — il reste obligatoire pour les autres utilisateurs', 'info');
     }
@@ -7030,6 +7041,8 @@ window.cpMaybeShowInstallBanner = function(){
         var gaps = [];
         S.rows.forEach(function (p) { var c = num(S.v[String(p.id)]), sys = +p.stock || 0; c = kg(p) ? Math.round(c * 1000) / 1000 : Math.round(c); S.v[String(p.id)] = c; if (Math.abs(c - sys) > 5e-4) gaps.push({ id: String(p.id), name: p.name, sys: sys, cnt: c, kg: kg(p) }); });
         S.gaps = gaps;
+        var snap = {}, cnts = {}; S.rows.forEach(function (p) { snap[String(p.id)] = +p.stock || 0; cnts[String(p.id)] = S.v[String(p.id)]; });
+        addRecord(S.mand ? 'rnd' : 'more', S.rows, snap, cnts);
         var refused = applyFix(false);
         wr(DK, today());
         addLog({ day: today(), at: new Date().toISOString(), by: uname(), app: APP() === 'caisse' ? 'Caisse Pro' : 'COVO Pro', n: S.rows.length, gaps: gaps.map(function (g) { return { name: g.name, sys: g.sys, cnt: g.cnt }; }), applied: S.c.fix && !refused });
@@ -7205,13 +7218,13 @@ window.cpMaybeShowInstallBanner = function(){
 
 <script>
 /* 📦 Version de l'application (ajoutée automatiquement à chaque mise à jour de la suite COVO)
-   • petite mention « v87 » en bas à gauche ; un clic affiche les détails
+   • petite mention « v88 » en bas à gauche ; un clic affiche les détails
    • la version utilisée sur cet appareil est notée (covo_app_versions) pour le rapport de COVO Pro
    • COVO Pro : rapport « 📦 Versions de la suite » (version en ligne de chaque satellite, nouveautés, mises à jour à faire) */
 (function () {
     'use strict';
     if (window.COVO_VERSION) return;
-    var ME = { app: 'finances', name: 'Finances Pro', v: '87', date: '2026-12-02', maj: 'MAJ-87' };
+    var ME = { app: 'finances', name: 'Finances Pro', v: '88', date: '2026-12-02', maj: 'MAJ-88' };
     window.COVO_VERSION = ME;
     var MAN = {};            // copie du manifeste au moment de la mise à jour (sert hors ligne)
     var URL_MAN = '../versions.json';

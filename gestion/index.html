@@ -1065,7 +1065,7 @@ return tinf_uncompress;
 })();
 </script>
 <meta charset="UTF-8">
-<meta name="covo-version" content="v87 · 2026-12-02">
+<meta name="covo-version" content="v88 · 2026-12-02">
 <style id="covo-boot">body{visibility:hidden!important}html{background:#f4f6fb}html.covo-boot-dark{background:#0b1220}</style>
 <script>
 /* Ouverture sans « page compactée » : rien n'est affiché tant que la page n'a pas tous ses styles
@@ -19670,11 +19670,22 @@ var QRCode;!function(){function a(a){this.mode=c.MODE_8BIT_BYTE,this.data=a,this
     function selection() { return cfg().on ? order().slice(0, cfg().n) : []; }
     function nextBatch() { var t = today(); return order().filter(function (p) { return p.dailyInvAt !== t; }).slice(0, cfg().n); }
     function logs() { var L = rd(LK, []); return Array.isArray(L) ? L : []; }
+    // Historique partagé (Gestion Pro → Inventaire → Historique) : même liste que les inventaires de Gestion, synchronisée
+    function addRecord(kind, rows, snap, counts) {
+        try {
+            var names = {}; (rows || []).forEach(function (p) { names[String(p.id)] = p.name; });
+            var L = rd('covo_inventaires', []); if (!Array.isArray(L)) L = [];
+            var now = new Date().toISOString();
+            L.unshift({ id: 'INVT-' + Date.now(), date: now, recordedAt: now, caissier: uname(), counted: (rows || []).length, total: (rows || []).length, counts: counts || {}, stockSnapshot: snap || {}, names: names, kind: kind, app: ROLE === 'caisse' ? 'Caisse Pro' : ROLE === 'covo' ? 'COVO Pro' : (document.title || '').split('—')[0].trim(), fixed: cfg().fix });
+            localStorage.setItem('covo_inventaires', JSON.stringify(L.slice(0, 2000)));
+            try { if (typeof cpDriveMarkDirty === 'function') cpDriveMarkDirty(); else if (typeof window._gdTriggerAutoSave === 'function') window._gdTriggerAutoSave(); } catch (e) {}
+        } catch (e) {}
+    }
     function addLog(e) { var L = logs(); L.unshift(e); wr(LK, L.slice(0, 60)); }
     // « Ignorer » du développeur : valable aujourd'hui, tant que c'est lui qui est connecté
     function skipped() { var s = rd('covo_dinv_skip', null); return !!(s && s.day === today() && uid() && s.uid === uid()); }
     function skipToday() {
-        wr('covo_dinv_skip', { day: today(), uid: uid() });
+        wr('covo_dinv_skip', { day: today(), uid: uid() }); addRecord('skip', [], {}, {});
         addLog({ day: today(), at: new Date().toISOString(), by: uname(), app: ROLE === 'caisse' ? 'Caisse Pro' : ROLE === 'covo' ? 'COVO Pro' : document.title, n: 0, skipped: true, gaps: [] });
         toast('⏭️ Inventaire ignoré (Admin Développeur) — il reste obligatoire pour les autres utilisateurs', 'info');
     }
@@ -19857,6 +19868,8 @@ var QRCode;!function(){function a(a){this.mode=c.MODE_8BIT_BYTE,this.data=a,this
         var gaps = [];
         S.rows.forEach(function (p) { var c = num(S.v[String(p.id)]), sys = +p.stock || 0; c = kg(p) ? Math.round(c * 1000) / 1000 : Math.round(c); S.v[String(p.id)] = c; if (Math.abs(c - sys) > 5e-4) gaps.push({ id: String(p.id), name: p.name, sys: sys, cnt: c, kg: kg(p) }); });
         S.gaps = gaps;
+        var snap = {}, cnts = {}; S.rows.forEach(function (p) { snap[String(p.id)] = +p.stock || 0; cnts[String(p.id)] = S.v[String(p.id)]; });
+        addRecord(S.mand ? 'rnd' : 'more', S.rows, snap, cnts);
         var refused = applyFix(false);
         wr(DK, today());
         addLog({ day: today(), at: new Date().toISOString(), by: uname(), app: APP() === 'caisse' ? 'Caisse Pro' : 'COVO Pro', n: S.rows.length, gaps: gaps.map(function (g) { return { name: g.name, sys: g.sys, cnt: g.cnt }; }), applied: S.c.fix && !refused });
@@ -20016,6 +20029,218 @@ var QRCode;!function(){function a(a){this.mode=c.MODE_8BIT_BYTE,this.data=a,this
 </script>
 
 <script>
+/* 🕓 MAJ-88 — Gestion Pro : historique des inventaires (jour par jour, détail des écarts)
+                Historique Pro : onglet « 💳 Paiements » (ventes encaissées + remboursements de dettes Fidélité, rangés par jour) */
+(function () {
+    'use strict';
+    if (window._covoHistPlus) return; window._covoHistPlus = true;
+    var PATH = location.pathname, ROLE = /\/gestion\//i.test(PATH) ? 'gestion' : /\/historique\//i.test(PATH) ? 'historique' : '';
+    if (!ROLE) return;
+    function $(id) { return document.getElementById(id); }
+    function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
+    function rd(k, d) { try { var v = JSON.parse(localStorage.getItem(k) || 'null'); return v == null ? d : v; } catch (e) { return d; } }
+    function eur(n) { n = +n || 0; return (n < 0 ? '−' : '') + Math.abs(n).toLocaleString('fr-FR', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' €'; }
+    function dkey(d) { d = new Date(d); return d.getFullYear() + '-' + ('0' + (d.getMonth() + 1)).slice(-2) + '-' + ('0' + d.getDate()).slice(-2); }
+    function dlabel(k) { var s = new Date(k + 'T12:00:00').toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }); return s.charAt(0).toUpperCase() + s.slice(1); }
+    function hm(d) { return new Date(d).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' }); }
+    function addDays(k, n) { var d = new Date(k + 'T12:00:00'); d.setDate(d.getDate() + n); return dkey(d); }
+    function today() { return dkey(new Date()); }
+    function prods() { try { if (Array.isArray(products) && products.length) return products; } catch (e) {} return rd('covo_products', []) || []; }
+
+    var CSS = '.hx{font-family:inherit;color:var(--text-main,#0f172a)}.hx .bar{display:flex;gap:7px;flex-wrap:wrap;align-items:center;margin-bottom:10px}'
+        + '.hx .bar select,.hx .bar input{height:34px;border-radius:9px;border:1.5px solid var(--border-color,#e2e8f0);padding:0 9px;font:inherit;font-size:.8rem;background:var(--bg-card,#fff);color:inherit}'
+        + '.hx .pill{border:1.5px solid var(--border-color,#e2e8f0);background:var(--bg-card,#fff);color:inherit;border-radius:999px;padding:6px 12px;font-weight:800;font-size:.75rem;cursor:pointer}.hx .pill.on{background:#0f172a;color:#fff;border-color:#0f172a}'
+        + '.hx .nav{display:flex;align-items:center;gap:5px}.hx .nav button{width:34px;height:34px;border-radius:9px;border:1.5px solid var(--border-color,#e2e8f0);background:var(--bg-card,#fff);color:inherit;font-weight:900;cursor:pointer}.hx .nav button:disabled{opacity:.35}.hx .nav b{min-width:170px;text-align:center;font-size:.86rem}'
+        + '.hx .kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px;margin-bottom:10px}.hx .kpi{background:var(--bg-card,#fff);border:1.5px solid var(--border-color,#e2e8f0);border-radius:11px;padding:9px 11px}.hx .kpi small{font-size:.64rem;font-weight:800;color:var(--text-muted,#64748b);text-transform:uppercase;letter-spacing:.04em}.hx .kpi div{font-size:1.12rem;font-weight:900;margin-top:2px}'
+        + '.hx .day{margin:12px 2px 5px;display:flex;align-items:baseline;gap:8px;flex-wrap:wrap}.hx .day b{font-size:.92rem}.hx .day span{color:var(--text-muted,#64748b);font-size:.75rem;font-weight:700}.hx .day .tot{margin-left:auto;font-weight:900;color:#0f766e;font-size:.95rem}'
+        + '.hx .card{background:var(--bg-card,#fff);border:1.5px solid var(--border-color,#e2e8f0);border-radius:12px;margin-bottom:7px;overflow:hidden}'
+        + '.hx .row{display:grid;align-items:center;gap:9px;padding:9px 11px;font-size:.82rem}.hx .inv .row{grid-template-columns:52px 1fr 90px 105px 95px 18px;cursor:pointer}.hx .inv .row:hover{background:rgba(100,116,139,.06)}'
+        + '.hx .tag{display:inline-block;border-radius:999px;padding:2px 8px;font-size:.68rem;font-weight:900}.hx .t-rnd{background:#ccfbf1;color:#0f766e}.hx .t-full{background:#dbeafe;color:#1d4ed8}.hx .t-skip{background:#f1f5f9;color:#64748b}.hx .t-more{background:#ede9fe;color:#6d28d9}.hx .t-x{background:#fee2e2;color:#b91c1c}'
+        + '.hx .ok{color:#15803d;font-weight:900}.hx .bad{color:#dc2626;font-weight:900}.hx .warn{color:#b45309;font-weight:900}.hx .mute{color:var(--text-muted,#64748b);font-size:.74rem}'
+        + '.hx .det{display:none;border-top:1px dashed var(--border-color,#e2e8f0);padding:7px 11px 10px}.hx .card.open .det{display:block}.hx .card.open .chev{transform:rotate(90deg)}.hx .chev{transition:.2s;color:var(--text-muted,#94a3b8);font-weight:900}'
+        + '.hx table{width:100%;border-collapse:collapse;font-size:.78rem}.hx th{text-align:left;font-size:.64rem;color:var(--text-muted,#64748b);text-transform:uppercase;padding:5px 7px;border-bottom:1px solid var(--border-color,#e2e8f0)}.hx td{padding:6px 7px;border-bottom:1px solid rgba(100,116,139,.1)}.hx .r{text-align:right}'
+        + '.hx .pay .row{grid-template-columns:50px 1fr 150px 105px;border-top:1px solid rgba(100,116,139,.1)}.hx .pay .row:first-child{border-top:none}'
+        + '.hx .m{display:inline-flex;gap:4px;align-items:center;border-radius:7px;padding:2px 7px;font-size:.7rem;font-weight:800;white-space:nowrap}.hx .m-cash{background:#dcfce7;color:#166534}.hx .m-cb{background:#dbeafe;color:#1e40af}.hx .m-tr{background:#fef3c7;color:#92400e}.hx .m-rep{background:#fee2e2;color:#991b1b}.hx .m-ech{background:#ede9fe;color:#5b21b6}.hx .m-no{background:#f1f5f9;color:#64748b}'
+        + '.hx .amt{text-align:right;font-weight:900;font-size:.95rem}.hx .amt.x{text-decoration:line-through;color:#94a3b8}.hx .amt.no{color:#94a3b8;font-weight:700}'
+        + '.hx .split{display:flex;gap:5px;flex-wrap:wrap;margin:0 2px 6px}.hx .empty{padding:26px;text-align:center;color:var(--text-muted,#64748b);font-size:.84rem}'
+        + '@media(max-width:700px){.hx .inv .row{grid-template-columns:46px 1fr 90px 16px}.hx .inv .row .hm{display:none}.hx .pay .row{grid-template-columns:44px 1fr 90px}.hx .pay .row .hm{display:none}}';
+    function css() { if ($('hx-css')) return; var s = document.createElement('style'); s.id = 'hx-css'; s.textContent = CSS; document.head.appendChild(s); }
+
+    /* ═════════ GESTION PRO — HISTORIQUE DES INVENTAIRES ═════════ */
+    var IV = { range: 7, from: '', to: '', kind: '', who: '', sig: '' };
+    var KIND = { rnd: ['🎲 Aléatoire du jour', 't-rnd'], more: ['➕ Inventaire continué', 't-more'], full: ['🧮 Inventaire', 't-full'], skip: ['⏭️ Ignoré (développeur)', 't-skip'] };
+    function invRecords() {
+        var L = rd('covo_inventaires', []) || [], P = prods(), byId = {};
+        P.forEach(function (p) { byId[String(p.id)] = p; });
+        return (Array.isArray(L) ? L : []).map(function (r) {
+            var at = r.recordedAt || r.date, kind = r.kind && KIND[r.kind] ? r.kind : 'full', snap = r.stockSnapshot || {}, cnt = r.counts || {}, names = r.names || {}, items = [], gaps = 0, val = 0;
+            Object.keys(cnt).forEach(function (id) {
+                var p = byId[id], sys = snap[id] != null ? +snap[id] : (p ? +p.stock || 0 : 0), c = +cnt[id] || 0, e = +(c - sys).toFixed(3);
+                var cost = p ? +(p.costPrice || 0) : 0; if (!cost && p) cost = +(p.unitType === 'kg' ? p.pricePerKg : p.price) || 0;
+                if (Math.abs(e) > 5e-4) { gaps++; val += e * cost; }
+                items.push({ name: names[id] || (p ? p.name : 'Article ' + id), sys: sys, cnt: c, e: e, v: e * cost, kg: p && p.unitType === 'kg' });
+            });
+            items.sort(function (a, b) { return (Math.abs(b.e) > 5e-4) - (Math.abs(a.e) > 5e-4) || a.name.localeCompare(b.name, 'fr'); });
+            return { id: r.id, at: at, day: dkey(at), kind: kind, who: r.caissier || '—', app: r.app || 'Gestion Pro', n: kind === 'skip' ? 0 : (r.counted || items.length), total: r.total || 0, items: items, gaps: gaps, val: val, fixed: r.fixed !== false };
+        }).filter(function (x) { return x.at && !isNaN(new Date(x.at)); }).sort(function (a, b) { return new Date(b.at) - new Date(a.at); });
+    }
+    function invRender(force) {
+        var box = $('hx-inv'); if (!box) return;
+        var raw = localStorage.getItem('covo_inventaires') || '', sig = raw.length + '|' + raw.slice(0, 80) + JSON.stringify([IV.range, IV.from, IV.to, IV.kind, IV.who]);
+        if (!force && sig === IV.sig) return; IV.sig = sig;
+        var all = invRecords(), t = today(), from = IV.range ? addDays(t, -(IV.range - 1)) : (IV.from || '0000'), to = IV.range ? t : (IV.to || '9999');
+        var whos = {}; all.forEach(function (x) { whos[x.who] = 1; });
+        var L = all.filter(function (x) { return x.day >= from && x.day <= to && (!IV.kind || x.kind === IV.kind) && (!IV.who || x.who === IV.who); });
+        var done = L.filter(function (x) { return x.kind !== 'skip'; });
+        var nArt = done.reduce(function (s, x) { return s + x.items.length; }, 0), nGap = done.reduce(function (s, x) { return s + x.gaps; }, 0), vGap = done.reduce(function (s, x) { return s + x.val; }, 0);
+        var h = '<div class="bar">' + [[7, '7 jours'], [30, '30 jours'], [90, '3 mois'], [0, 'Dates']].map(function (r) { return '<button type="button" class="pill' + (IV.range === r[0] ? ' on' : '') + '" data-ir="' + r[0] + '">' + r[1] + '</button>'; }).join('')
+            + (IV.range ? '' : '<input type="date" data-if="from" value="' + esc(IV.from) + '"> → <input type="date" data-if="to" value="' + esc(IV.to) + '">')
+            + '<select data-if="kind"><option value="">Tous les types</option>' + Object.keys(KIND).map(function (k) { return '<option value="' + k + '"' + (IV.kind === k ? ' selected' : '') + '>' + KIND[k][0] + '</option>'; }).join('') + '</select>'
+            + '<select data-if="who"><option value="">Toutes les personnes</option>' + Object.keys(whos).sort().map(function (w) { return '<option' + (IV.who === w ? ' selected' : '') + '>' + esc(w) + '</option>'; }).join('') + '</select>'
+            + '<button type="button" class="pill" data-ix="csv" style="margin-left:auto">⬇️ Export CSV</button></div>'
+            + '<div class="kpis"><div class="kpi"><small>Inventaires</small><div>' + done.length + '</div></div><div class="kpi"><small>Articles comptés</small><div>' + nArt + '</div></div><div class="kpi"><small>Écarts trouvés</small><div class="' + (nGap ? 'warn' : 'ok') + '">' + nGap + '</div></div><div class="kpi"><small>Valeur des écarts</small><div class="' + (vGap < 0 ? 'bad' : vGap > 0 ? 'warn' : 'ok') + '">' + eur(vGap) + '</div></div></div>';
+        var last = '';
+        L.forEach(function (x, i) {
+            if (x.day !== last) { var nD = L.filter(function (y) { return y.day === x.day; }).length; h += '<div class="day"><b>' + dlabel(x.day) + '</b><span>' + nD + ' inventaire' + (nD > 1 ? 's' : '') + '</span></div>'; last = x.day; }
+            var K = KIND[x.kind];
+            h += '<div class="card inv"><div class="row" data-io="' + i + '"><b>' + hm(x.at) + '</b><div><span class="tag ' + K[1] + '">' + K[0] + '</span> <span class="mute">· ' + esc(x.who) + ' · ' + esc(x.app) + '</span></div>'
+                + '<div class="hm">' + (x.kind === 'skip' ? '—' : x.n + (x.total && x.total !== x.n ? '/' + x.total : '') + ' article' + (x.n > 1 ? 's' : '')) + '</div>'
+                + '<div>' + (x.kind === 'skip' ? '<span class="mute">non compté</span>' : x.gaps ? '<span class="warn">⚠️ ' + x.gaps + ' écart' + (x.gaps > 1 ? 's' : '') + '</span>' : '<span class="ok">✅ conforme</span>') + '</div>'
+                + '<div class="hm r">' + (x.kind === 'skip' ? '' : '<span class="' + (x.val < 0 ? 'bad' : x.val > 0 ? 'warn' : 'ok') + '">' + eur(x.val) + '</span>') + '</div><span class="chev">›</span></div>'
+                + '<div class="det">' + (x.kind === 'skip' ? '<span class="mute">L’Admin Développeur a ignoré l’inventaire du jour (les autres utilisateurs devaient le faire).</span>'
+                    : '<table><tr><th>Article</th><th class="r">Théorique</th><th class="r">Compté</th><th class="r">Écart</th><th class="r">Valeur</th></tr>' + x.items.map(function (it) {
+                        var big = Math.abs(it.e) > 5e-4; return '<tr><td>' + esc(it.name) + '</td><td class="r">' + (it.kg ? it.sys.toFixed(3) : it.sys) + '</td><td class="r">' + (it.kg ? it.cnt.toFixed(3) : it.cnt) + '</td><td class="r ' + (it.e < 0 ? 'bad' : it.e > 0 ? 'warn' : 'ok') + '">' + (big ? (it.e > 0 ? '+' : '') + it.e : '✓') + '</td><td class="r">' + (big ? eur(it.v) : '—') + '</td></tr>';
+                    }).join('') + '</table>') + '</div></div>';
+        });
+        if (!L.length) h += '<div class="empty">Aucun inventaire sur cette période.</div>';
+        box.innerHTML = h; box._L = L;
+        var c = $('invt-hist-count'); if (c) c.textContent = all.length + ' inventaire' + (all.length > 1 ? 's' : '');
+    }
+    function invCsv() {
+        var L = ($('hx-inv') || {})._L || [], rows = [['Date', 'Heure', 'Type', 'Personne', 'Application', 'Article', 'Théorique', 'Compté', 'Écart', 'Valeur écart']];
+        L.forEach(function (x) { if (!x.items.length) rows.push([x.day, hm(x.at), KIND[x.kind][0], x.who, x.app, '', '', '', '', '']); x.items.forEach(function (it) { rows.push([x.day, hm(x.at), KIND[x.kind][0], x.who, x.app, it.name, it.sys, it.cnt, it.e, Math.round(it.v * 100) / 100]); }); });
+        var csv = '﻿' + rows.map(function (r) { return r.map(function (v) { v = typeof v === 'number' ? String(Math.round(v * 1000) / 1000).replace('.', ',') : String(v); return /[;"\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; }).join(';'); }).join('\n');
+        var a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' })); a.download = 'historique-inventaires-' + today() + '.csv'; document.body.appendChild(a); a.click(); setTimeout(function () { a.remove(); }, 500);
+    }
+    function invMount() {
+        var list = $('invt-historique-list'); if (!list) return;
+        if (!$('hx-inv')) {
+            css(); list.style.display = 'none';
+            var d = document.createElement('div'); d.id = 'hx-inv'; d.className = 'hx'; d.style.cssText = 'padding:12px;max-height:640px;overflow-y:auto';
+            list.parentNode.insertBefore(d, list.nextSibling);
+            d.addEventListener('click', function (e) {
+                var r = e.target.closest('[data-io]'); if (r) { r.parentNode.classList.toggle('open'); return; }
+                var b = e.target.closest('[data-ir]'); if (b) { IV.range = +b.getAttribute('data-ir'); if (!IV.range && !IV.from) { IV.to = today(); IV.from = addDays(IV.to, -30); } invRender(true); return; }
+                if (e.target.closest('[data-ix=csv]')) invCsv();
+            });
+            d.addEventListener('change', function (e) { var k = e.target.getAttribute('data-if'); if (!k) return; IV[k] = e.target.value; invRender(true); });
+        }
+        var w = $('invt-historique-wrap'); if (w && w.style.display !== 'none') invRender();
+    }
+
+    /* ═════════ HISTORIQUE PRO — PAIEMENTS ═════════ */
+    var PY = { day: today(), range: 1, nonPaid: false, q: '', sig: '' };
+    var MO = { cash: ['💶 Espèces', 'm-cash'], cb: ['💳 CB', 'm-cb'], ticket: ['🎫 Ticket resto', 'm-tr'], rep: ['📒 Remb. dette', 'm-rep'], ech: ['📆 Échéance', 'm-ech'], no: ['Non encaissé', 'm-no'] };
+    function payEntries() {
+        var out = [], S = rd('covo_sales_history', []) || [], LY = rd('covo_loyalty', {}) || {}, C = Array.isArray(LY.customers) ? LY.customers : [], cname = {};
+        C.forEach(function (c) { cname[String(c.id)] = c.name || c.phone || ''; });
+        (Array.isArray(S) ? S : []).forEach(function (s) {
+            if (!s || !s.date) return;
+            var tot = +s.total || 0, m = s.method || 'cash', parts = {}, x = !!(s.cancelled || s.status === 'cancelled');
+            if (m === 'credit' || m === 'echel' || m === 'points') parts.no = tot;
+            else {
+                var cb = +s.receivedCB || (m === 'cb' ? tot : 0), tk = +s.receivedTicket || (m === 'ticket' ? tot : 0);
+                if (m === 'cb') cb = tot; if (m === 'ticket') tk = tot;
+                var cash = Math.max(0, +(tot - cb - tk).toFixed(2));
+                if (cb) parts.cb = +cb.toFixed(2); if (tk) parts.ticket = +tk.toFixed(2); if (cash || (!cb && !tk)) parts.cash = cash;
+            }
+            var lab = 'Vente · ticket #' + (s.ticketNum || String(s.id).slice(-5)) + (m === 'credit' ? ' (à crédit)' : m === 'echel' ? ' (échéancier)' : m === 'points' ? ' (payée en points)' : m === 'mixed' ? ' (paiement mixte)' : '');
+            out.push({ at: s.date, kind: 'sale', parts: parts, total: tot, lab: lab, cl: s.clientName || (s.clientId ? cname[String(s.clientId)] : '') || '', ca: s.cashier || '', x: x, paid: !parts.no });
+        });
+        C.forEach(function (c) {
+            (c.history || []).forEach(function (h) {
+                if (!h || !h.date || !(h.type === 'credit_repay' || h.type === 'echel_repay')) return;
+                var amt = Math.abs(+h.amount || 0); if (!amt) return; var mth = h.method === 'cb' ? 'cb' : 'cash';
+                out.push({ at: h.date, kind: h.type === 'echel_repay' ? 'ech' : 'rep', parts: {}, pm: mth, total: amt, lab: (h.type === 'echel_repay' ? 'Échéance' + (h.note && /\d\/\d/.test(h.note) ? ' ' + h.note.replace(/^.*?(\d+\/\d+).*$/, '$1') : '') + (h.ticketNum ? ' · ticket #' + h.ticketNum : '') : 'Remboursement de dette') + ' · Fidélité', cl: c.name || c.phone || '', ca: h.cashier || '', x: false, paid: true });
+            });
+        });
+        return out.filter(function (e) { return !isNaN(new Date(e.at)); }).map(function (e) { e.day = dkey(e.at); return e; });
+    }
+    function payRender(force) {
+        var box = $('hx-pay'); if (!box || box.style.display === 'none') return;
+        var a = localStorage.getItem('covo_sales_history') || '', b = localStorage.getItem('covo_loyalty') || '';
+        var sig = a.length + '|' + b.length + '|' + JSON.stringify([PY.day, PY.range, PY.nonPaid, PY.q]);
+        if (!force && sig === PY.sig) return; PY.sig = sig;
+        var to = PY.day, from = addDays(to, -(PY.range - 1)), q = PY.q.trim().toLowerCase();
+        var L = payEntries().filter(function (e) { return e.day >= from && e.day <= to && (PY.nonPaid || e.paid) && (!q || (e.lab + ' ' + e.cl + ' ' + e.ca).toLowerCase().indexOf(q) >= 0); })
+            .sort(function (x, y) { return new Date(y.at) - new Date(x.at); });
+        var T = { cash: 0, cb: 0, ticket: 0, rep: 0, ech: 0 }, tot = 0, n = 0;
+        L.forEach(function (e) { if (e.x || !e.paid) return; n++; tot += e.total; if (e.kind === 'sale') Object.keys(e.parts).forEach(function (k) { if (T[k] != null) T[k] += e.parts[k]; }); else T[e.kind] += e.total; });
+        var h = '<div class="bar"><div class="nav"><button type="button" data-pn="-1" title="Période précédente">◀</button><b>' + (PY.range === 1 ? dlabel(to) : new Date(from + 'T12:00').toLocaleDateString('fr-FR') + ' → ' + new Date(to + 'T12:00').toLocaleDateString('fr-FR')) + '</b><button type="button" data-pn="1" title="Période suivante"' + (to >= today() ? ' disabled' : '') + '>▶</button></div>'
+            + [[1, 'Ce jour'], [7, '7 jours'], [30, '30 jours']].map(function (r) { return '<button type="button" class="pill' + (PY.range === r[0] ? ' on' : '') + '" data-pr="' + r[0] + '">' + r[1] + '</button>'; }).join('')
+            + '<input type="date" data-pd="1" value="' + to + '" max="' + today() + '" title="Aller à une date">' + (to !== today() ? '<button type="button" class="pill" data-pt="1">Aujourd’hui</button>' : '')
+            + '<input type="search" data-pq="1" placeholder="🔍 Client, ticket, caissier…" value="' + esc(PY.q) + '" style="flex:1;min-width:150px">'
+            + '<label class="mute" style="display:flex;gap:5px;align-items:center;font-weight:700;cursor:pointer"><input type="checkbox" data-pnp="1"' + (PY.nonPaid ? ' checked' : '') + '> Ventes non encaissées (crédit, échéancier, points)</label></div>'
+            + '<div class="kpis"><div class="kpi"><small>Total encaissé</small><div style="color:#0f766e">' + eur(tot) + '</div></div><div class="kpi"><small>💶 Espèces</small><div>' + eur(T.cash + 0) + '</div></div><div class="kpi"><small>💳 CB</small><div>' + eur(T.cb) + '</div></div><div class="kpi"><small>🎫 Ticket resto</small><div>' + eur(T.ticket) + '</div></div><div class="kpi"><small>📒 Remb. dettes Fidélité</small><div>' + eur(T.rep) + '</div></div><div class="kpi"><small>📆 Échéances</small><div>' + eur(T.ech) + '</div></div></div>';
+        var days = []; L.forEach(function (e) { if (days.indexOf(e.day) < 0) days.push(e.day); });
+        days.forEach(function (dk) {
+            var D = L.filter(function (e) { return e.day === dk; }), dt = 0, per = { cash: 0, cb: 0, ticket: 0, rep: 0, ech: 0 };
+            D.forEach(function (e) { if (e.x || !e.paid) return; dt += e.total; if (e.kind === 'sale') Object.keys(e.parts).forEach(function (k) { if (per[k] != null) per[k] += e.parts[k]; }); else per[e.kind] += e.total; });
+            h += '<div class="day"><b>' + dlabel(dk) + '</b><span>' + D.length + ' paiement' + (D.length > 1 ? 's' : '') + '</span><span class="tot">' + eur(dt) + '</span></div><div class="split">'
+                + Object.keys(per).map(function (k) { return per[k] ? '<span class="m ' + MO[k][1] + '">' + MO[k][0] + ' ' + eur(per[k]) + '</span>' : ''; }).join('') + '</div><div class="card pay">'
+                + D.map(function (e) {
+                    var modes = e.kind === 'sale' ? Object.keys(e.parts).map(function (k) { return '<span class="m ' + MO[k][1] + '">' + MO[k][0] + (Object.keys(e.parts).length > 1 ? ' ' + eur(e.parts[k]) : '') + '</span>'; }).join(' ')
+                        : '<span class="m ' + MO[e.kind][1] + '">' + MO[e.kind][0] + '</span> <span class="m ' + MO[e.pm][1] + '">' + MO[e.pm][0] + '</span>';
+                    return '<div class="row"><b>' + hm(e.at) + '</b><div>' + esc(e.lab) + (e.x ? ' <span class="tag t-x">annulé</span>' : '') + '<div class="mute">' + (e.cl ? '👤 ' + esc(e.cl) + ' · ' : '') + (e.ca ? '🧑‍💼 ' + esc(e.ca) : '') + '</div></div><div class="hm">' + modes + '</div><div class="amt' + (e.x ? ' x' : !e.paid ? ' no' : '') + '">' + eur(e.total) + '</div></div>';
+                }).join('') + '</div>';
+        });
+        if (!L.length) h += '<div class="empty">Aucun paiement ' + (PY.range === 1 ? 'ce jour-là' : 'sur cette période') + '. Utilisez ◀ pour remonter dans le temps.</div>';
+        var foc = document.activeElement && document.activeElement.getAttribute && document.activeElement.getAttribute('data-pq');
+        box.innerHTML = h;
+        if (foc) { var s = box.querySelector('[data-pq]'); if (s) { s.focus(); s.setSelectionRange(s.value.length, s.value.length); } }
+    }
+    var payOn = false, hidden = [];
+    function payToggle(on) {
+        var box = $('hx-pay'), btn = $('hx-pay-btn'); if (!box) return; payOn = on;
+        var bar = btn.parentNode, host = bar.parentNode;
+        if (on) {
+            hidden = []; Array.prototype.forEach.call(host.children, function (el) { if (el !== bar && el !== box && el.style.display !== 'none') { hidden.push(el); el.style.display = 'none'; } });
+            box.style.display = ''; btn.style.background = '#0f766e'; btn.style.color = '#fff'; btn.style.borderColor = '#0f766e'; payRender(true);
+        } else {
+            hidden.forEach(function (el) { el.style.display = ''; }); hidden = []; box.style.display = 'none'; btn.style.background = ''; btn.style.color = ''; btn.style.borderColor = '';
+        }
+    }
+    function payMount() {
+        var ref = $('hist-toggle-charts'); if (!ref || $('hx-pay-btn')) return;
+        css(); var bar = ref.parentNode;
+        var btn = document.createElement('button'); btn.type = 'button'; btn.id = 'hx-pay-btn'; btn.textContent = '💳 Paiements';
+        btn.setAttribute('style', ref.getAttribute('style') || ''); btn.title = 'Tous les paiements encaissés (ventes + remboursements de dettes Fidélité), rangés par jour';
+        bar.appendChild(btn);
+        var box = document.createElement('div'); box.id = 'hx-pay'; box.className = 'hx'; box.style.display = 'none'; bar.parentNode.insertBefore(box, bar.nextSibling);
+        btn.addEventListener('click', function () { payToggle(!payOn); });
+        bar.addEventListener('click', function (e) { var b = e.target.closest('button'); if (b && b !== btn && payOn) payToggle(false); }, true);
+        box.addEventListener('click', function (e) {
+            var b = e.target.closest('button'); if (!b) return;
+            if (b.hasAttribute('data-pn')) { PY.day = addDays(PY.day, +b.getAttribute('data-pn') * PY.range); if (PY.day > today()) PY.day = today(); }
+            else if (b.hasAttribute('data-pr')) PY.range = +b.getAttribute('data-pr');
+            else if (b.hasAttribute('data-pt')) PY.day = today();
+            else return;
+            payRender(true);
+        });
+        box.addEventListener('change', function (e) {
+            if (e.target.hasAttribute('data-pd') && e.target.value) { PY.day = e.target.value > today() ? today() : e.target.value; payRender(true); }
+            if (e.target.hasAttribute('data-pnp')) { PY.nonPaid = e.target.checked; payRender(true); }
+        });
+        var qT = 0; box.addEventListener('input', function (e) { if (!e.target.hasAttribute('data-pq')) return; PY.q = e.target.value; clearTimeout(qT); qT = setTimeout(function () { payRender(true); }, 200); });
+    }
+    window.covoHistPlus = { payments: function () { payMount(); payToggle(true); }, inventories: function () { invMount(); invRender(true); }, _payEntries: payEntries, _invRecords: invRecords };
+    function tick() { if (ROLE === 'gestion') invMount(); else { payMount(); if (payOn) payRender(); } }
+    function boot() { tick(); setInterval(tick, 1500); }
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot); else boot();
+})();
+</script>
+
+<script>
 /* 📊 COVO — mémorise quelles applis sont utilisées (jours d'utilisation, 30 derniers jours) pour précharger intelligemment celles qui servent vraiment (MAJ-60). Aucune donnée personnelle, reste sur l'appareil. */
 (function () {
     'use strict';
@@ -20032,13 +20257,13 @@ var QRCode;!function(){function a(a){this.mode=c.MODE_8BIT_BYTE,this.data=a,this
 
 <script>
 /* 📦 Version de l'application (ajoutée automatiquement à chaque mise à jour de la suite COVO)
-   • petite mention « v87 » en bas à gauche ; un clic affiche les détails
+   • petite mention « v88 » en bas à gauche ; un clic affiche les détails
    • la version utilisée sur cet appareil est notée (covo_app_versions) pour le rapport de COVO Pro
    • COVO Pro : rapport « 📦 Versions de la suite » (version en ligne de chaque satellite, nouveautés, mises à jour à faire) */
 (function () {
     'use strict';
     if (window.COVO_VERSION) return;
-    var ME = { app: 'gestion', name: 'Gestion Pro', v: '87', date: '2026-12-02', maj: 'MAJ-87' };
+    var ME = { app: 'gestion', name: 'Gestion Pro', v: '88', date: '2026-12-02', maj: 'MAJ-88' };
     window.COVO_VERSION = ME;
     var MAN = {};            // copie du manifeste au moment de la mise à jour (sert hors ligne)
     var URL_MAN = '../versions.json';
