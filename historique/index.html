@@ -1065,7 +1065,7 @@ return tinf_uncompress;
 })();
 </script>
 <meta charset="UTF-8">
-<meta name="covo-version" content="v88 · 2026-12-02">
+<meta name="covo-version" content="v89 · 2026-12-02">
 <style id="covo-boot">body{visibility:hidden!important}html{background:#f4f6fb}html.covo-boot-dark{background:#0b1220}</style>
 <script>
 /* Ouverture sans « page compactée » : rien n'est affiché tant que la page n'a pas tous ses styles
@@ -6917,7 +6917,8 @@ window.cpMaybeShowInstallBanner = function(){
         return false;
     }
     // L'ancien « inventaire aléatoire du jour » ne s'ouvre plus en plus de l'inventaire obligatoire
-    function muteRandom() { if (cfg().on) { try { localStorage.setItem('covo_rndinv_done_' + new Date().toISOString().split('T')[0], '1'); } catch (e) {} } }
+    function muteRandom() { if (true) {   // remplacé par l'inventaire aléatoire du jour (même désactivé, l'ancien ne s'ouvre plus tout seul)
+        try { localStorage.setItem('covo_rndinv_done_' + new Date().toISOString().split('T')[0], '1'); } catch (e) {} } }
     function visible(id) { var e = $(id); if (!e) return false; var s = getComputedStyle(e); return s.display !== 'none' && s.visibility !== 'hidden' && e.getClientRects().length > 0; }
     function ready() { return !!user() && !visible('cpa-ov') && !visible('login-splash') && !visible('login-pin') && !visible('login-screen') && !$('cvi') && !$('cpa-ov-open-dinv'); }
 
@@ -7458,6 +7459,106 @@ window.cpMaybeShowInstallBanner = function(){
 })();
 </script>
 <script>
+/* 🟢 MAJ-89 — Boîte à outils : satellites ouverts en vert + réouverture de la fenêtre déjà ouverte
+   • Chaque application COVO signale sa présence (canal local du navigateur, même ordinateur) :
+     dans la boîte à outils, le raccourci d'un satellite ouvert (même en arrière-plan) passe en vert « ● ouvert » ;
+     dès qu'il est fermé, il reprend sa couleur.
+   • Clic sur un raccourci : si le satellite est déjà ouvert, on revient sur sa fenêtre (sans la recharger) ;
+     sinon il s'ouvre. Version Windows : fenêtre existante mise au premier plan. Application installée : idem (focus-existing). */
+(function () {
+    'use strict';
+    if (window._covoSatPresence) return; window._covoSatPresence = true;
+    var SAT = {   // clé du raccourci → [dossier, nom de fenêtre / appli, libellé]
+        caisse: ['caisse', 'caissepro', 'Caisse Pro'], fid: ['fidelite', 'fidelitepro', 'Fidélité Pro'], gest: ['gestion', 'gestionpro', 'Gestion Pro'],
+        appro: ['appro', 'investissementpro', 'Approvisionnement Pro'], fin: ['finances', 'financespro', 'Finances Pro'], hist: ['historique', 'historiquepro', 'Historique Pro'],
+        clot: ['clotures', 'cloturespro', 'Clôtures Pro'], proj: ['projets', 'projetspro', 'Projets Pro'], adm: ['admin', 'adminpro', 'Admin Pro']
+    };
+    var ME = ((location.pathname.match(/\/([a-z]+)\/(?:index\.html)?$/i) || [])[1] || '').toLowerCase();
+    var ID = Math.random().toString(36).slice(2), seen = {}, ch = null;
+    try { ch = new BroadcastChannel('covo-presence'); } catch (e) {}
+    function post(m) { try { if (ch) ch.postMessage(m); } catch (e) {} }
+    // La fenêtre d'un satellite porte son nom : un clic sur le raccourci la retrouve au lieu d'en ouvrir une autre
+    Object.keys(SAT).forEach(function (k) { if (SAT[k][0] === ME && !window.name) { try { window.name = SAT[k][1]; } catch (e) {} } });
+    if (ch) ch.onmessage = function (ev) {
+        var m = ev.data || {}; if (!m.t) return;
+        if (m.t === 'ping' && ME) post({ t: 'here', app: ME, id: ID });
+        else if (m.t === 'here' || m.t === 'hello') { if (m.app) { (seen[m.app] = seen[m.app] || {})[m.id] = Date.now(); paint(); } }
+        else if (m.t === 'bye') { if (seen[m.app]) { delete seen[m.app][m.id]; paint(); } }
+        else if (m.t === 'focus' && m.app === ME) { try { window.focus(); } catch (e) {} flash(); }
+    };
+    if (ME) {
+        post({ t: 'hello', app: ME, id: ID });
+        window.addEventListener('pagehide', function () { post({ t: 'bye', app: ME, id: ID }); });
+        window.addEventListener('pageshow', function (e) { if (e.persisted) post({ t: 'hello', app: ME, id: ID }); });
+    }
+    function isOpen(folder) {
+        if (folder === ME) return true;
+        var o = seen[folder] || {}, now = Date.now(), on = false;
+        Object.keys(o).forEach(function (id) { if (now - o[id] < 9000) on = true; else delete o[id]; });
+        return on;
+    }
+    // Titre qui clignote dans la barre des tâches : « c'est ici »
+    var flT = 0;
+    function flash() {
+        if (!document.hidden) return; var t0 = document.title, n = 0; clearInterval(flT);
+        flT = setInterval(function () { document.title = (n++ % 2) ? t0 : '🟢 ' + t0; if (!document.hidden || n > 20) { clearInterval(flT); document.title = t0; } }, 700);
+    }
+    var CSS = '#covo-toolbox .tba-t.cvp-on{--c1:#22c55e!important;--c2:#15803d!important;position:relative;box-shadow:0 0 0 2.5px #22c55e,0 6px 16px -6px rgba(22,163,74,.7)!important}'
+        + '#covo-toolbox .tba-t.cvp-on::after{content:"● ouvert";position:absolute;top:-7px;right:-5px;background:#16a34a;color:#fff;font-size:9px;font-weight:900;line-height:1;padding:3px 6px;border-radius:999px;box-shadow:0 2px 6px rgba(0,0,0,.25);pointer-events:none;letter-spacing:.02em}'
+        + '@keyframes cvpPulse{0%{box-shadow:0 0 0 0 rgba(34,197,94,.7)}100%{box-shadow:0 0 0 12px rgba(34,197,94,0)}}#covo-toolbox .tba-t.cvp-go{animation:cvpPulse .6s ease-out 2}';
+    function css() { if (document.getElementById('cvp-css')) return; var s = document.createElement('style'); s.id = 'cvp-css'; s.textContent = CSS; (document.head || document.documentElement).appendChild(s); }
+    function paint() {
+        css();
+        document.querySelectorAll('[data-sat]').forEach(function (b) {
+            var s = SAT[b.getAttribute('data-sat')]; if (!s) return; var on = isOpen(s[0]);
+            if (b.classList.contains('cvp-on') !== on) {
+                b.classList.toggle('cvp-on', on);
+                var t = (b.getAttribute('title') || '').replace(/^(Revenir sur|Ouvrir) /, '');
+                b.setAttribute('title', (on ? 'Revenir sur ' : 'Ouvrir ') + t); b.setAttribute('aria-label', (on ? 'Revenir sur ' : 'Ouvrir ') + s[2] + (on ? ' (déjà ouvert)' : ''));
+            }
+        });
+    }
+    function toast(m) { try { if (typeof showScanToast === 'function') showScanToast(m, 'info'); } catch (e) {} }
+    function installedApp(pwa) { try { return localStorage.getItem('covos_pwa_installed_' + pwa) === '1' && localStorage.getItem('covos_pwa_proto_' + pwa) === '1' && localStorage.getItem('covos_pwa_web_' + pwa) !== '1'; } catch (e) { return false; } }
+    // Clic sur un raccourci de satellite (avant le gestionnaire d'origine)
+    document.addEventListener('click', function (e) {
+        var b = e.target.closest && e.target.closest('#covo-toolbox [data-sat]'); if (!b) return;
+        var tb = document.getElementById('covo-toolbox'); if (tb && tb.classList.contains('tba-edit')) return;   // mode « Épingler… »
+        var s = SAT[b.getAttribute('data-sat')]; if (!s) return;
+        var open = isOpen(s[0]);
+        b.classList.remove('cvp-go'); void b.offsetWidth; b.classList.add('cvp-go');
+        if (s[0] === ME) { e.preventDefault(); e.stopImmediatePropagation(); toast('🟢 Vous êtes déjà dans ' + s[2]); return; }
+        // Version Windows : le logiciel remet la fenêtre existante au premier plan (ou l'ouvre)
+        try { if (window.covoDesktop && typeof window.covoDesktop.openApp === 'function') { e.preventDefault(); e.stopImmediatePropagation(); window.covoDesktop.openApp(s[0]); toast((open ? '🟢 Retour sur ' : '↗️ Ouverture de ') + s[2] + '…'); return; } } catch (x) {}
+        // Application installée : elle se lance en « reprendre la fenêtre existante » → comportement d'origine
+        if (installedApp(s[1])) { if (open) post({ t: 'focus', app: s[0] }); return; }
+        // Navigateur : on récupère la fenêtre du satellite par son nom, sans la recharger
+        var w = null; try { w = window.open('', s[1]); } catch (x) {}
+        if (!w) return;                                         // fenêtre bloquée : comportement d'origine
+        e.preventDefault(); e.stopImmediatePropagation();
+        var blank = true; try { blank = !w.location.href || w.location.href === 'about:blank'; } catch (x) { blank = false; }
+        if (blank) {
+            if (open) {                                         // ouvert ailleurs (fenêtre non reliée) : on le signale au lieu d'en ouvrir un 2ᵉ
+                try { w.close(); } catch (x) {}
+                post({ t: 'focus', app: s[0] });
+                toast('🟢 ' + s[2] + ' est déjà ouvert dans une autre fenêtre (son titre clignote dans la barre des tâches).');
+                return;
+            }
+            try { w.location.href = new URL('../' + s[0] + '/', location.href).href + '#web'; } catch (x) {}
+            toast('↗️ Ouverture de ' + s[2] + '…');
+        } else toast('🟢 Retour sur ' + s[2]);
+        try { w.focus(); } catch (x) {}
+        seen[s[0]] = seen[s[0]] || {}; paint();
+    }, true);
+    // Vérification régulière (une fenêtre en arrière-plan répond toujours) + réaction immédiate quand la boîte à outils s'ouvre
+    function ping() { post({ t: 'ping' }); setTimeout(paint, 400); }
+    setInterval(ping, 3000); ping();
+    document.addEventListener('click', function (e) { if (e.target.closest && e.target.closest('#covo-toolbox')) setTimeout(paint, 30); });
+    if (document.body) paint(); else document.addEventListener('DOMContentLoaded', paint);
+    window.covoSatPresence = { isOpen: isOpen, paint: paint, seen: seen };
+})();
+</script>
+<script>
 /* 📊 COVO — mémorise quelles applis sont utilisées (jours d'utilisation, 30 derniers jours) pour précharger intelligemment celles qui servent vraiment (MAJ-60). Aucune donnée personnelle, reste sur l'appareil. */
 (function () {
     'use strict';
@@ -7473,13 +7574,13 @@ window.cpMaybeShowInstallBanner = function(){
 </script>
 <script>
 /* 📦 Version de l'application (ajoutée automatiquement à chaque mise à jour de la suite COVO)
-   • petite mention « v88 » en bas à gauche ; un clic affiche les détails
+   • petite mention « v89 » en bas à gauche ; un clic affiche les détails
    • la version utilisée sur cet appareil est notée (covo_app_versions) pour le rapport de COVO Pro
    • COVO Pro : rapport « 📦 Versions de la suite » (version en ligne de chaque satellite, nouveautés, mises à jour à faire) */
 (function () {
     'use strict';
     if (window.COVO_VERSION) return;
-    var ME = { app: 'historique', name: 'Historique Pro', v: '88', date: '2026-12-02', maj: 'MAJ-88' };
+    var ME = { app: 'historique', name: 'Historique Pro', v: '89', date: '2026-12-02', maj: 'MAJ-89' };
     window.COVO_VERSION = ME;
     var MAN = {};            // copie du manifeste au moment de la mise à jour (sert hors ligne)
     var URL_MAN = '../versions.json';
