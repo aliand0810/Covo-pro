@@ -1065,7 +1065,7 @@ return tinf_uncompress;
 })();
 </script>
 <meta charset="UTF-8">
-<meta name="covo-version" content="v97 · 2026-12-03">
+<meta name="covo-version" content="v100 · 2026-12-03">
 <style id="covo-boot">body{visibility:hidden!important}html{background:#f4f6fb}html.covo-boot-dark{background:#0b1220}</style>
 <script>
 /* Ouverture sans « page compactée » : rien n'est affiché tant que la page n'a pas tous ses styles
@@ -8156,7 +8156,80 @@ window.cpMaybeShowInstallBanner = function(){
         var n = d.querySelector('.dvo-n'), t = !asState ? '…' : !asState.packaged ? 'ℹ️ Disponible dans la version installée de COVO Windows' : on ? '✅ COVO Pro démarrera avec Windows, en plein écran' : 'COVO Pro ne démarre pas avec Windows';
         if (n.textContent !== t) n.textContent = t;
     }
-    function paint() { var pane = document.querySelector('#covo-toolbox .tb-inp'); if (!pane) return; reconcile(); secStock(pane); secStart(pane); }
+
+    /* ── MAJ-100 : 🛠️ Administration + 📶 Badges NFC — visibles uniquement pour l'Admin Développeur ── */
+    var CSS2 = '#covo-toolbox .tb-dadm .go{width:100%;height:46px;border:none;border-radius:13px;background:linear-gradient(135deg,#7c3aed,#4c1d95);color:#fff;font-weight:900;font-size:.85rem;cursor:pointer;font-family:inherit;box-shadow:0 8px 18px -8px rgba(124,58,237,.7)}'
+        + '#covo-toolbox .tb-dnfc .rd{display:flex;align-items:center;gap:7px;border-radius:10px;padding:7px 10px;font-size:.72rem;font-weight:800;margin-bottom:8px}#covo-toolbox .tb-dnfc .rd i{width:8px;height:8px;border-radius:50%;flex:none}'
+        + '#covo-toolbox .tb-dnfc .u{display:flex;align-items:center;gap:8px;border:1.5px solid var(--tb-line,rgba(0,0,0,.1));border-radius:11px;padding:7px 8px;margin-bottom:6px}#covo-toolbox .tb-dnfc .u.w{border-color:#3b82f6;background:rgba(59,130,246,.07)}'
+        + '#covo-toolbox .tb-dnfc .u b{display:block;font-size:.76rem}#covo-toolbox .tb-dnfc .u small{display:block;font-size:.64rem;font-weight:700;color:var(--tb-mute,#64748b)}#covo-toolbox .tb-dnfc .u small.ok{color:#16a34a}'
+        + '#covo-toolbox .tb-dnfc .u button{height:28px;border-radius:8px;border:none;font-weight:800;font-size:.66rem;padding:0 9px;cursor:pointer;font-family:inherit;flex:none}#covo-toolbox .tb-dnfc .u .l{background:#1565c0;color:#fff}#covo-toolbox .tb-dnfc .u .x{background:rgba(239,68,68,.12);color:#dc2626}'
+        + '#covo-toolbox .tb-dnfc .op{display:flex;gap:7px;align-items:center;font-size:.7rem;font-weight:700;margin:5px 0 0;cursor:pointer}#covo-toolbox .tb-dnfc .ms{font-size:.68rem;font-weight:800;margin-top:6px;min-height:1em}';
+    function css2() { if (document.getElementById('dvo-css2')) return; var s = document.createElement('style'); s.id = 'dvo-css2'; s.textContent = CSS2; document.head.appendChild(s); }
+    function e2(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
+    function openAdmin() {
+        if (typeof window.toggleAdminModal === 'function') { try { var tb = document.getElementById('covo-toolbox'); if (tb && tb.classList.contains('open') && typeof window.covoToolbox === 'object' && window.covoToolbox.close) window.covoToolbox.close(); } catch (e) {} window.toggleAdminModal(); return; }
+        try { if (window.covoDesktop && typeof window.covoDesktop.openApp === 'function') { window.covoDesktop.openApp('admin'); return; } } catch (e) {}
+        var w = null; try { w = window.open('', 'adminpro'); } catch (e) {}
+        try { if (w && (!w.location.href || w.location.href === 'about:blank')) w.location.href = new URL('../admin/', location.href).href; if (w) w.focus(); else location.href = new URL('../admin/', location.href).href; } catch (e) {}
+    }
+    function secAdmin(pane) {
+        var d = pane.querySelector('.tb-dadm');
+        if (!isDev()) { if (d) d.remove(); return; }
+        if (!d) {
+            css(); css2(); d = document.createElement('div'); d.className = 'tb-sec tb-dadm';
+            d.innerHTML = '<div class="tb-inp-h" data-sum="Admin Dév." data-sc="">🛠️ Administration</div><button type="button" class="go">🛠️ Ouvrir le panneau d’administration</button><p class="dvo-n">Réservé à l’Admin Développeur</p>';
+            pane.insertBefore(d, pane.querySelector(':scope > .tb-sec') || null);
+            d.querySelector('.go').addEventListener('click', function (e) { e.preventDefault(); e.stopPropagation(); openAdmin(); });
+            d.querySelector('.go').addEventListener('mousedown', function (e) { e.preventDefault(); });
+        }
+    }
+    var nfcWait = null, nfcMsg = '', nfcMsgC = '', nfcSig = '';
+    function nfcAccounts() { try { return typeof window._nfcGetUsers === 'function' ? window._nfcGetUsers() : []; } catch (e) { return []; } }
+    function rawOf(id) { if (id === 'USR-MASTER') return localStorage.getItem('covo_master_nfc'); try { var u = (users || []).filter(function (x) { return x.id === id; })[0]; return u && u.nfcId; } catch (e) { return null; } }
+    function secNfc(pane) {
+        var d = pane.querySelector('.tb-dnfc');
+        if (!isDev() || typeof window._nfcSetTag !== 'function') { if (d) d.remove(); return; }
+        var N = window.covoNfcDesk || {};
+        if (!d) {
+            css(); css2(); d = document.createElement('div'); d.className = 'tb-sec tb-dnfc';
+            d.innerHTML = '<div class="tb-inp-h">📶 Badges NFC</div><div class="rd"></div><div class="ul"></div>'
+                + (N.has ? '<label class="op"><input type="checkbox" data-k="beep"> 🔔 Bip du lecteur</label><label class="op"><input type="checkbox" data-k="auto"> ⚡ Connexion automatique en posant le badge</label>' : '') + '<div class="ms"></div>';
+            var ad = pane.querySelector('.tb-dadm'); pane.insertBefore(d, ad ? ad.nextSibling : (pane.querySelector(':scope > .tb-sec') || null));
+            d.addEventListener('mousedown', function (e) { if (e.target.closest('button')) e.preventDefault(); });
+            d.addEventListener('click', function (e) {
+                var b = e.target.closest('button[data-l],button[data-x],button[data-c]'); if (!b) return; e.preventDefault(); e.stopPropagation();
+                if (b.hasAttribute('data-c')) { nfcWait = null; nfcMsg = 'Association annulée'; nfcMsgC = '#64748b'; nfcSig = ''; paint(); return; }
+                if (b.hasAttribute('data-x')) { var id = b.getAttribute('data-x'); if (!confirm('Révoquer le badge NFC de ce compte ?')) return; try { window._nfcRevoke(id); } catch (x) {} nfcMsg = '🚫 Badge révoqué'; nfcMsgC = '#dc2626'; nfcSig = ''; paint(); return; }
+                var uid = b.getAttribute('data-l'), tok = {}; nfcWait = { id: uid, tok: tok }; nfcMsg = ''; nfcSig = ''; paint();
+                window._nfcScan(function (serial) {
+                    if (!nfcWait || nfcWait.tok !== tok) return; nfcWait = null;
+                    var ok = false; try { ok = window._nfcSetTag(uid, serial); } catch (x) {}
+                    nfcMsg = ok ? '✅ Badge associé (' + String(N.pretty ? N.pretty(serial) : serial).slice(0, 17) + '…)' : '❌ Association annulée'; nfcMsgC = ok ? '#16a34a' : '#dc2626'; nfcSig = '';
+                    try { if (typeof window._nfcRenderList === 'function') window._nfcRenderList(); } catch (x) {}
+                    if (ok && typeof showScanToast === 'function') showScanToast('✅ Badge NFC associé');
+                    paint();
+                }, function (er) { if (!nfcWait || nfcWait.tok !== tok) return; nfcWait = null; nfcMsg = '❌ ' + er; nfcMsgC = '#dc2626'; nfcSig = ''; paint(); });
+            });
+            d.addEventListener('change', function (e) { var k = e.target.getAttribute('data-k'); if (!k || !N.setCfg) return; N.setCfg(k, e.target.checked);
+                if (k === 'beep' && window.covoDesktop && window.covoDesktop.nfc) window.covoDesktop.nfc({ beep: e.target.checked }).catch(function () {}); });
+        }
+        var on = N.ready ? N.ready() : false, rd = d.querySelector('.rd');
+        var rh = !N.has ? '<i style="background:#f59e0b"></i>' + (('NDEFReader' in window) ? 'Lecture par le NFC du téléphone' : 'Pas de lecteur ici : saisie manuelle de l’identifiant') : on ? '<i style="background:#22c55e"></i>Lecteur ' + e2(N.readerName()) + ' prêt' : '<i style="background:#ef4444"></i>Lecteur non détecté — branchez-le';
+        if (rd.innerHTML !== rh) rd.innerHTML = rh; rd.style.background = !N.has ? 'rgba(245,158,11,.1)' : on ? 'rgba(34,197,94,.1)' : 'rgba(239,68,68,.08)'; rd.style.color = !N.has ? '#92400e' : on ? '#166534' : '#991b1b';
+        var L = nfcAccounts(), sig = JSON.stringify(L) + '|' + (nfcWait ? nfcWait.id : '') + '|' + L.map(function (u) { return rawOf(u.id) || ''; }).join(',');
+        if (sig !== nfcSig) { nfcSig = sig;
+            d.querySelector('.ul').innerHTML = L.map(function (u) {
+                var raw = rawOf(u.id), w = nfcWait && nfcWait.id === u.id, icon = u.isMaster ? '🛠️' : (u.role === 'admin' ? '👑' : '💼');
+                return '<div class="u' + (w ? ' w' : '') + '"><span>' + icon + '</span><div style="flex:1;min-width:0"><b>' + e2(u.username) + '</b>'
+                    + (w ? '<small style="color:#2563eb">📶 Posez le badge sur le lecteur…</small>' : raw ? '<small class="ok">✅ ' + e2((N.pretty ? N.pretty(raw) : raw).slice(0, 14)) + '…</small>' : '<small>Aucun badge</small>') + '</div>'
+                    + (w ? '<button type="button" data-c="1" class="x">Annuler</button>' : '<button type="button" class="l" data-l="' + e2(u.id) + '">📶 ' + (raw ? 'Re-lier' : 'Lier') + '</button>' + (raw ? '<button type="button" class="x" data-x="' + e2(u.id) + '" title="Révoquer">✕</button>' : '')) + '</div>';
+            }).join('') || '<small>Aucun compte</small>';
+        }
+        var c = N.cfg ? N.cfg() : null; if (c) { var bb = d.querySelector('[data-k=beep]'), aa = d.querySelector('[data-k=auto]'); if (bb) bb.checked = c.beep; if (aa) aa.checked = c.auto; }
+        var ms = d.querySelector('.ms'); if (ms.textContent !== nfcMsg) ms.textContent = nfcMsg; ms.style.color = nfcMsgC;
+        var hd = d.querySelector('.tb-inp-h'), n = L.filter(function (u) { return rawOf(u.id); }).length; hd.setAttribute('data-sum', n + ' badge' + (n > 1 ? 's' : '')); hd.setAttribute('data-sc', on ? 'g' : '');
+    }
+    function paint() { var pane = document.querySelector('#covo-toolbox .tb-inp'); if (!pane) return; reconcile(); secAdmin(pane); secNfc(pane); secStock(pane); secStart(pane); }
     function boot() { paint(); setInterval(paint, 1500); window.addEventListener('storage', function (e) { if (e.key === 'covo_settings') paint(); }); }
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot); else boot();
 })();
@@ -8371,13 +8444,13 @@ window.cpMaybeShowInstallBanner = function(){
 </script>
 <script>
 /* 📦 Version de l'application (ajoutée automatiquement à chaque mise à jour de la suite COVO)
-   • petite mention « v97 » en bas à gauche ; un clic affiche les détails
+   • petite mention « v100 » en bas à gauche ; un clic affiche les détails
    • la version utilisée sur cet appareil est notée (covo_app_versions) pour le rapport de COVO Pro
    • COVO Pro : rapport « 📦 Versions de la suite » (version en ligne de chaque satellite, nouveautés, mises à jour à faire) */
 (function () {
     'use strict';
     if (window.COVO_VERSION) return;
-    var ME = { app: 'historique', name: 'Historique Pro', v: '97', date: '2026-12-03', maj: 'MAJ-99' };
+    var ME = { app: 'historique', name: 'Historique Pro', v: '100', date: '2026-12-03', maj: 'MAJ-100' };
     window.COVO_VERSION = ME;
     var MAN = {};            // copie du manifeste au moment de la mise à jour (sert hors ligne)
     var URL_MAN = '../versions.json';
