@@ -1065,7 +1065,7 @@ return tinf_uncompress;
 })();
 </script>
 <meta charset="UTF-8">
-<meta name="covo-version" content="v95 · 2026-12-03">
+<meta name="covo-version" content="v96 · 2026-12-03">
 <style id="covo-boot">body{visibility:hidden!important}html{background:#f4f6fb}html.covo-boot-dark{background:#0b1220}</style>
 <script>
 /* Ouverture sans « page compactée » : rien n'est affiché tant que la page n'a pas tous ses styles
@@ -7613,7 +7613,7 @@ window.cpMaybeShowInstallBanner = function(){
     function rd(k, d) { try { var v = JSON.parse(localStorage.getItem(k) || 'null'); return v == null ? d : v; } catch (e) { return d; } }
     function wr(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} }
     var CK = 'covo_led_cfg';
-    function cfg() { var c = rd(CK, {}) || {}; return { live: c.live !== false, item: c.item !== false, pay: c.pay !== false, rest: c.rest || 'logo', anim: c.anim || 'official', msg: c.msg || '', msgC: c.msgC || 'y', speed: +c.speed || 3, open: !!c.open, dur: c.dur || 5, lum: c.lum == null ? 80 : c.lum, flip: !!c.flip, power: c.power !== false,
+    function cfg() { var c = rd(CK, {}) || {}; return { auto: c.auto !== false, live: c.live !== false, item: c.item !== false, pay: c.pay !== false, rest: c.rest || 'logo', anim: c.anim || 'official', msg: c.msg || '', msgC: c.msgC || 'y', speed: +c.speed || 3, open: !!c.open, dur: c.dur || 5, lum: c.lum == null ? 80 : c.lum, flip: !!c.flip, power: c.power !== false,
         svc: c.svc || '000000fa-0000-1000-8000-00805f9b34fb', wrc: c.wrc || '0000fa02-0000-1000-8000-00805f9b34fb', ntc: c.ntc || '0000fa03-0000-1000-8000-00805f9b34fb' }; }
     function setCfg(p) { var c = rd(CK, {}) || {}; for (var k in p) c[k] = p[k]; wr(CK, c); }
 
@@ -7754,6 +7754,7 @@ window.cpMaybeShowInstallBanner = function(){
     function post(m) { try { if (ch) ch.postMessage(m); } catch (e) {} }
     var remote = { at: 0, app: '', name: '' }, lastSpec = null, logL = [];
     function log(m) { logL.unshift(new Date().toLocaleTimeString('fr-FR') + ' · ' + m); logL = logL.slice(0, 30); var l = document.querySelector('#covo-toolbox .tb-led .lg'); if (l) l.textContent = logL.slice(0, 6).join('\n'); }
+    var autoState = '';   // '' · 'search' · 'notfound' · 'manual' · 'nobt'
     var LED = (function () {
         var dev = null, wch = null, nch = null, manual = false, busy = false, pending = null, ackRes = null, lastKey = '', lastMs = 0, sendKey = '', sendAt = 0, powered = false;
         var T = new Uint32Array(256); for (var n = 0; n < 256; n++) { var c = n; for (var k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; T[n] = c >>> 0; }
@@ -7806,14 +7807,16 @@ window.cpMaybeShowInstallBanner = function(){
                 show(lastSpec || restSpec());
             });
         }
-        function connect() {
-            if (!navigator.bluetooth) { alert('Le Bluetooth n’est pas disponible ici.\n\n• PC : Chrome ou Edge (ou le logiciel COVO Pro pour Windows, version 1.4.1 ou plus).\n• Android : Chrome.\n• iPhone : non pris en charge par Apple.'); return; }
+        function connect(o) {
+            var isAuto = !!(o && o.auto);
+            if (!navigator.bluetooth) { if (isAuto) { autoState = 'nobt'; ui(); return; } alert('Le Bluetooth n’est pas disponible ici.\n\n• PC : Chrome ou Edge (ou le logiciel COVO Pro pour Windows, version 1.4.1 ou plus).\n• Android : Chrome.\n• iPhone : non pris en charge par Apple.'); return; }
             var c = cfg(), opt = [c.svc, '0000fa00-0000-1000-8000-00805f9b34fb'];
-            manual = false;
+            manual = false; if (isAuto) { autoState = 'search'; ui(); }
             navigator.bluetooth.requestDevice({ filters: [{ namePrefix: 'LED' }, { services: [c.svc] }], optionalServices: opt })
-                .catch(function (e) { if (/cancel|annul/i.test(e.message) || e.name === 'NotFoundError') throw e; return navigator.bluetooth.requestDevice({ acceptAllDevices: true, optionalServices: opt }); })
+                .catch(function (e) { if (isAuto || /cancel|annul/i.test(e.message) || e.name === 'NotFoundError') throw e; return navigator.bluetooth.requestDevice({ acceptAllDevices: true, optionalServices: opt }); })
                 .then(function (d) { dev = d; dev.addEventListener('gattserverdisconnected', lost); return open(); })
-                .catch(function (e) { if (e && e.name !== 'NotFoundError') log('❌ ' + e.message); ui(); });
+                .then(function () { autoState = ''; ui(); })
+                .catch(function (e) { if (isAuto) { autoState = 'notfound'; log('🔍 Bande LED non détectable'); } else if (e && e.name !== 'NotFoundError') log('❌ ' + e.message); dev = wch ? dev : null; ui(); });
         }
         function lost() {
             wch = nch = null; announce(); ui();
@@ -7823,16 +7826,22 @@ window.cpMaybeShowInstallBanner = function(){
         }
         function auto() {
             try {
-                if (!navigator.bluetooth || !navigator.bluetooth.getDevices) return; var id = localStorage.getItem('covo_led_dev'); if (!id) return;
-                if (remote.at && Date.now() - remote.at < 6000) return;      // une autre fenêtre tient déjà la bande
-                navigator.bluetooth.getDevices().then(function (L) { var d = L.filter(function (x) { return x.id === id; })[0]; if (!d) return; dev = d; dev.addEventListener('gattserverdisconnected', lost);
-                    if (d.watchAdvertisements) { var ac = new AbortController(); d.addEventListener('advertisementreceived', function () { ac.abort(); if (!wch) open().catch(function () {}); }, { once: true }); d.watchAdvertisements({ signal: ac.signal }).catch(function () { open().catch(function () {}); }); }
-                    else open().catch(function () {}); }).catch(function () {});
+                // Logiciel Windows : connexion automatique complète (le logiciel choisit la bande LED_BLE…)
+                if (window.covoDesktop && typeof window.covoDesktop.ledAuto === 'function') { autoState = 'search'; ui(); window.covoDesktop.ledAuto().catch(function () { autoState = 'notfound'; ui(); }); return; }
+                // Navigateur : seulement une bande déjà autorisée sur ce PC
+                if (!navigator.bluetooth || !navigator.bluetooth.getDevices) { autoState = 'manual'; ui(); return; }
+                var id = localStorage.getItem('covo_led_dev'); autoState = 'search'; ui();
+                navigator.bluetooth.getDevices().then(function (L) { var d = L.filter(function (x) { return !id || x.id === id; }).filter(function (x) { return /^LED/i.test(x.name || '') || x.id === id; })[0];
+                    if (!d) { autoState = id ? 'notfound' : 'manual'; ui(); return; } dev = d; dev.addEventListener('gattserverdisconnected', lost);
+                    var done = false, to = setTimeout(function () { if (!done && !wch) { autoState = 'notfound'; log('🔍 Bande LED non détectable'); ui(); } }, 12000);
+                    var go = function () { if (done) return; done = true; clearTimeout(to); open().then(function () { autoState = ''; ui(); }).catch(function () { autoState = 'notfound'; ui(); }); };
+                    if (d.watchAdvertisements) { var ac = new AbortController(); d.addEventListener('advertisementreceived', function () { ac.abort(); go(); }, { once: true }); d.watchAdvertisements({ signal: ac.signal }).catch(go); }
+                    else go(); }).catch(function () { autoState = 'notfound'; ui(); });
             } catch (e) {}
         }
-        function disc() { manual = true; try { localStorage.removeItem('covo_led_dev'); } catch (e) {} try { if (dev && dev.gatt.connected) dev.gatt.disconnect(); } catch (e) {} dev = null; wch = nch = null; announce(); ui(); log('🔌 déconnectée'); }
+        function disc() { manual = true; autoState = ''; try { localStorage.removeItem('covo_led_dev'); } catch (e) {} try { if (dev && dev.gatt.connected) dev.gatt.disconnect(); } catch (e) {} dev = null; wch = nch = null; announce(); ui(); log('🔌 déconnectée'); }
         function cmd2(a) { if (a[2] === 7) powered = !!a[4]; return cmd(a); }
-        return { connect: connect, disc: disc, show: show, cmd: cmd2, auto: auto, on: function () { return !!wch; }, name: function () { return dev && dev.name || 'Bande LED'; }, ms: function () { return lastMs; }, wait: function () { return !!dev && !wch && !manual; } };
+        return { st: function () { return autoState; }, connect: connect, disc: disc, show: show, cmd: cmd2, auto: auto, on: function () { return !!wch; }, name: function () { return dev && dev.name || 'Bande LED'; }, ms: function () { return lastMs; }, wait: function () { return !!dev && !wch && !manual; } };
     })();
 
     /* ══════ Partage entre fenêtres : celle qui tient la bande affiche ce que les autres envoient ══════ */
@@ -7968,15 +7977,20 @@ window.cpMaybeShowInstallBanner = function(){
         var box = document.querySelector('#covo-toolbox .tb-led'); if (!box) return; var c = cfg();
         var on = LED.on(), rem = !on && remote.at && Date.now() - remote.at < 7000, wait = LED.wait();
         box.classList.toggle('open', c.open); var hd = box.querySelector('.hdr'); if (hd) hd.setAttribute('aria-expanded', c.open ? 'true' : 'false');
-        box.querySelector('.mini').className = 'mini' + (on || rem ? ' ok' : ''); box.querySelector('.sm').textContent = on ? 'connectée' : rem ? 'via ' + remote.app : '';
+        box.querySelector('.mini').className = 'mini' + (on || rem ? ' ok' : ''); box.querySelector('.sm').textContent = on ? 'connectée' : rem ? 'via ' + remote.app : LED.st() === 'notfound' ? 'non détectable' : LED.st() === 'search' ? 'recherche…' : '';
         box.querySelectorAll('[data-an]').forEach(function (b) { b.classList.toggle('on', b.getAttribute('data-an') === c.anim); });
         box.querySelectorAll('[data-sp]').forEach(function (b) { b.classList.toggle('on', +b.getAttribute('data-sp') === c.speed); });
         var spt = box.querySelector('[data-l=spt]'); if (spt) spt.textContent = ['', 'Très lente', 'Lente', 'Normale', 'Rapide', 'Très rapide'][c.speed] + ' · environ ' + [0, 14, 22, 40, 75, 114][c.speed] + ' points par seconde';
         box.querySelectorAll('[data-c]').forEach(function (b) { b.classList.toggle('on', b.getAttribute('data-c') === c.msgC); });
         var pn = box.querySelector('[data-l=pn]'); if (pn) { var np = promos().length; pn.textContent = '(' + np + ' en cours)'; }
-        box.querySelector('.dot').className = 'dot' + (on || rem ? ' ok' : wait ? ' wait' : '');
-        box.querySelector('.st b').textContent = on ? 'Connectée' : rem ? 'Connectée via ' + remote.app : wait ? 'Connexion…' : 'Non connectée';
-        box.querySelector('.st small').textContent = on ? LED.name() + (LED.ms() ? ' · dernier envoi ' + LED.ms() + ' ms' : '') : rem ? (remote.name || 'Bande LED') + ' · les montants de cette fenêtre lui sont transmis' : 'Bluetooth · Chrome / Edge (PC, Android) ou COVO Windows';
+        var as = LED.st(), srch = !on && !rem && as === 'search', nf = !on && !rem && as === 'notfound';
+        box.querySelector('.dot').className = 'dot' + (on || rem ? ' ok' : wait || srch ? ' wait' : '');
+        box.querySelector('.st b').textContent = on ? 'Connectée' : rem ? 'Connectée via ' + remote.app : srch ? 'Recherche de la bande…' : nf ? 'Bande LED non détectable' : wait ? 'Connexion…' : 'Non connectée';
+        box.querySelector('.st b').style.color = nf ? '#dc2626' : '';
+        box.querySelector('.st small').textContent = on ? LED.name() + (LED.ms() ? ' · dernier envoi ' + LED.ms() + ' ms' : '') : rem ? (remote.name || 'Bande LED') + ' · les montants de cette fenêtre lui sont transmis'
+            : nf ? 'Vérifiez qu’elle est allumée et que l’appli du téléphone est fermée' + (c.auto ? ' · nouvel essai automatique toutes les 2 min' : '') : srch ? 'Connexion automatique au démarrage' : as === 'manual' ? 'Ce navigateur ne permet pas la connexion automatique : cliquez sur Connecter' : 'Bluetooth · Chrome / Edge (PC, Android) ou COVO Windows';
+        var co = box.querySelector('[data-l=co]'); if (co) co.textContent = nf ? '🔄 Réessayer' : '🔵 Connecter';
+        var au = box.querySelector('[data-o=auto]'); if (au) au.checked = c.auto;
         box.querySelector('[data-l=co]').style.display = on || rem ? 'none' : ''; box.querySelector('[data-l=deco]').style.display = on ? '' : 'none';
         ['live', 'item', 'pay'].forEach(function (k) { var i = box.querySelector('[data-o=' + k + ']'); if (i) i.checked = c[k]; });
         box.querySelectorAll('[data-rest]').forEach(function (b) { b.classList.toggle('on', b.getAttribute('data-rest') === c.rest); });
@@ -7991,6 +8005,7 @@ window.cpMaybeShowInstallBanner = function(){
             var d = document.createElement('div'); d.className = 'tb-sec tb-led';
             d.innerHTML = '<div class="hdr" data-l="tog" role="button" aria-expanded="false" tabindex="0"><span class="mini"></span><div class="tb-inp-h">💡 Bande LED de caisse</div><i class="sm"></i><span class="cv">▶</span></div><div class="bd">'
                 + '<div class="st"><span class="dot"></span><div style="flex:1;min-width:0"><b>Non connectée</b><small></small></div><button type="button" class="pri" data-l="co">🔵 Connecter</button><button type="button" data-l="deco">Déconnecter</button></div>'
+                + '<label class="op"><input type="checkbox" data-o="auto"> Connexion automatique au démarrage de COVO</label>'
                 + '<label class="op"><input type="checkbox" data-o="live"> Total du panier en direct (COVO Pro, Caisse Pro)</label>'
                 + '<label class="op"><input type="checkbox" data-o="item"> Article ajouté pendant 1,5 s</label>'
                 + '<label class="op"><input type="checkbox" data-o="pay"> Paiement accepté / refusé, monnaie à rendre</label>'
@@ -8043,7 +8058,106 @@ window.cpMaybeShowInstallBanner = function(){
         syncTb();
     }
     window.covoLed = { connect: LED.connect, disconnect: LED.disc, show: display, connected: connected, paid: onPaid, refused: onRefused, _SC: SC, _gif: gif, _png: png, _build: build };
-    function boot() { tbUI(); setInterval(tbUI, 2000); post({ t: 'who' }); setTimeout(LED.auto, 2500); }
+    function autoTry() {
+        if (!cfg().auto || connected() || LED.on() || LED.st() === 'search') return;
+        var L = rd('covo_led_auto', null); if (L && L.w !== WID && Date.now() - L.t < 15000) { setTimeout(autoTry, 16000); return; }      // une autre fenêtre s'en occupe
+        wr('covo_led_auto', { w: WID, t: Date.now() }); LED.auto();
+    }
+    var WID = Math.random().toString(36).slice(2);
+    function boot() { tbUI(); setInterval(tbUI, 2000); post({ t: 'who' });
+        setTimeout(autoTry, 4000);
+        window.addEventListener('pagehide', function () { var L = rd('covo_led_auto', null); if (L && L.w === WID) try { localStorage.removeItem('covo_led_auto'); } catch (e) {} });                                                                     // laisse 4 s aux autres fenêtres pour s'annoncer
+        setInterval(function () { if (LED.st() === 'notfound' || LED.st() === '') autoTry(); }, 120000); }
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot); else boot();
+})();
+</script>
+<script>
+/* 🛠️ MAJ-96 — Boîte à outils :
+   • 🧾 Encaissement : « Vendre sans contrôle de stock » (réglage commun à toutes les caisses, modifiable par l'Admin Développeur seulement)
+   • 🚀 Démarrage Windows (logiciel COVO Windows) : lancer COVO Pro au démarrage de l'ordinateur, en plein écran */
+(function () {
+    'use strict';
+    if (window._covoDevOpts) return; window._covoDevOpts = true;
+    function rd(k, d) { try { var v = JSON.parse(localStorage.getItem(k)); return v == null ? d : v; } catch (e) { return d; } }
+    function wr(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} }
+    function user() { try { if (typeof currentUser !== 'undefined' && currentUser) return currentUser; } catch (e) {} return rd('covo_current_user', null); }
+    function isDev() { var u = user(); return !!(u && (u.isMaster || u.id === 'USR-MASTER')); }
+    function uname() { var u = user(); return (u && (u.name || u.username)) || 'Caisse'; }
+    /* ── réglage commun covo_settings.noStock ── */
+    function gget() {
+        var l = (rd('covo_settings', {}) || {}).noStock || null, a = null;
+        try { if (typeof appSettings === 'object' && appSettings) a = appSettings.noStock || null; } catch (e) {}
+        return (a && (!l || (a.at || 0) > (l.at || 0))) ? a : l;
+    }
+    function gset(on) {
+        var d = { on: !!on, at: Date.now(), by: uname() };
+        var st = rd('covo_settings', {}) || {}; st.noStock = d; wr('covo_settings', st);
+        try { if (typeof appSettings === 'object' && appSettings) appSettings.noStock = d; } catch (e) {}
+        try { if (typeof cpDriveMarkDirty === 'function') cpDriveMarkDirty(); else if (typeof window._gdTriggerAutoSave === 'function') window._gdTriggerAutoSave(); } catch (e) {}
+    }
+    function reconcile() {
+        try {
+            if (typeof appSettings !== 'object' || !appSettings) return;
+            var l = (rd('covo_settings', {}) || {}).noStock || null, a = appSettings.noStock || null;
+            if (l && (!a || (l.at || 0) > (a.at || 0))) appSettings.noStock = l;
+            else if (a && (!l || (a.at || 0) > (l.at || 0))) { var st = rd('covo_settings', {}) || {}; st.noStock = a; wr('covo_settings', st); }
+        } catch (e) {}
+    }
+    window.covoNoStockCheck = function () { var g = gget(); return !!(g && g.on); };
+
+    var CSS = '#covo-toolbox .tb-nostk .sw,#covo-toolbox .tb-wstart .sw{display:flex;align-items:center;gap:10px;border:1.5px solid var(--tb-line,rgba(0,0,0,.1));border-radius:12px;padding:9px 10px;cursor:pointer;user-select:none}'
+        + '#covo-toolbox .tb-nostk .sw.lk{cursor:not-allowed;opacity:.8}#covo-toolbox .tb-nostk .sw b,#covo-toolbox .tb-wstart .sw b{font-size:.78rem;display:block}#covo-toolbox .tb-nostk .sw small,#covo-toolbox .tb-wstart .sw small{display:block;font-size:.66rem;color:var(--tb-mute,#64748b);line-height:1.3}'
+        + '#covo-toolbox .dvo-t{flex:none;width:40px;height:23px;border-radius:999px;background:#cbd5e1;position:relative;transition:background .2s}#covo-toolbox .dvo-t:after{content:"";position:absolute;top:3px;left:3px;width:17px;height:17px;border-radius:50%;background:#fff;box-shadow:0 1px 3px rgba(0,0,0,.3);transition:transform .2s}'
+        + '#covo-toolbox .on>.dvo-t{background:linear-gradient(135deg,#059669,#064e3b)}#covo-toolbox .tb-nostk .on>.dvo-t{background:linear-gradient(135deg,#f59e0b,#dc2626)}#covo-toolbox .on>.dvo-t:after{transform:translateX(17px)}'
+        + '#covo-toolbox .dvo-n{font-size:.66rem;color:var(--tb-mute,#64748b);margin:7px 2px 0;line-height:1.35}#covo-toolbox .dvo-n.w{color:#b45309;font-weight:700}';
+    function css() { if (document.getElementById('dvo-css')) return; var s = document.createElement('style'); s.id = 'dvo-css'; s.textContent = CSS; document.head.appendChild(s); }
+
+    /* ── 🧾 Encaissement ── */
+    function secStock(pane) {
+        var d = pane.querySelector('.tb-nostk');
+        if (!d) {
+            css(); d = document.createElement('div'); d.className = 'tb-sec tb-nostk';
+            d.innerHTML = '<div class="tb-inp-h">🧾 Encaissement</div><div class="sw" role="switch" tabindex="0"><div style="flex:1;min-width:0"><b>Vendre sans contrôle de stock</b><small>Les articles s’encaissent même si le stock est à 0 (le stock continue de baisser)</small></div><span class="dvo-t"></span></div><p class="dvo-n"></p>';
+            var led = pane.querySelector('.tb-led'); pane.insertBefore(d, led || null);
+            var sw = d.querySelector('.sw');
+            var go = function (e) { e.preventDefault(); e.stopPropagation();
+                if (!isDev()) { if (typeof showScanToast === 'function') showScanToast('🔒 Réservé à l’Admin Développeur'); return; }
+                var on = !window.covoNoStockCheck();
+                if (on && !confirm('Activer l’encaissement SANS contrôle de stock sur toutes les caisses ?\n\nLes articles en rupture pourront être vendus sans avertissement.')) return;
+                gset(on); paint(); };
+            sw.addEventListener('click', go); sw.addEventListener('keydown', function (e) { if (e.key === 'Enter' || e.key === ' ') go(e); });
+            sw.addEventListener('mousedown', function (e) { e.preventDefault(); });
+        }
+        var on = window.covoNoStockCheck(), dev = isDev(), g = gget() || {}, sw2 = d.querySelector('.sw');
+        sw2.classList.toggle('on', on); sw2.classList.toggle('lk', !dev); sw2.setAttribute('aria-checked', on ? 'true' : 'false');
+        var hd = d.querySelector('.tb-inp-h'); if (hd) hd.setAttribute('data-sum', on ? '⚠️ sans contrôle' : 'stock contrôlé'), hd.setAttribute('data-sc', on ? 'o' : 'g');
+        var n = d.querySelector('.dvo-n'), when = g.at ? ' · ' + new Date(g.at).toLocaleString('fr-FR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) + (g.by ? ' par ' + g.by : '') : '';
+        var txt = (on ? '⚠️ Activé : aucun blocage « hors stock » à l’encaissement' : '✅ Contrôle du stock actif à l’encaissement') + when + (dev ? '' : ' · 🔒 Modifiable uniquement par l’Admin Développeur');
+        if (n.textContent !== txt) n.textContent = txt; n.className = 'dvo-n' + (on ? ' w' : '');
+    }
+    /* ── 🚀 Démarrage Windows (logiciel seulement) ── */
+    var asState = null, asBusy = false;
+    function secStart(pane) {
+        var D = window.covoDesktop; if (!D || typeof D.autostart !== 'function') return;
+        var d = pane.querySelector('.tb-wstart');
+        if (!d) {
+            css(); d = document.createElement('div'); d.className = 'tb-sec tb-wstart';
+            d.innerHTML = '<div class="tb-inp-h">🚀 Démarrage de Windows</div><div class="sw" role="switch" tabindex="0"><div style="flex:1;min-width:0"><b>Lancer COVO Pro au démarrage</b><small>S’ouvre tout seul en plein écran à chaque redémarrage de l’ordinateur</small></div><span class="dvo-t"></span></div><p class="dvo-n"></p>';
+            var ref = pane.querySelector('.tb-nostk'); pane.insertBefore(d, ref ? ref.nextSibling : null);
+            var sw = d.querySelector('.sw');
+            var go = function (e) { e.preventDefault(); e.stopPropagation(); if (asBusy) return; asBusy = true;
+                D.autostart({ on: !(asState && asState.on) }).then(function (r) { asState = r; }).catch(function () {}).then(function () { asBusy = false; paint(); }); };
+            sw.addEventListener('click', go); sw.addEventListener('keydown', function (e) { if (e.key === 'Enter' || e.key === ' ') go(e); });
+            sw.addEventListener('mousedown', function (e) { e.preventDefault(); });
+            D.autostart({}).then(function (r) { asState = r; paint(); }).catch(function () {});
+        }
+        var on = !!(asState && asState.on), sw2 = d.querySelector('.sw'); sw2.classList.toggle('on', on); sw2.setAttribute('aria-checked', on ? 'true' : 'false');
+        var hd = d.querySelector('.tb-inp-h'); hd.setAttribute('data-sum', asState ? (on ? 'activé' : 'désactivé') : ''); hd.setAttribute('data-sc', on ? 'g' : '');
+        var n = d.querySelector('.dvo-n'), t = !asState ? '…' : !asState.packaged ? 'ℹ️ Disponible dans la version installée de COVO Windows' : on ? '✅ COVO Pro démarrera avec Windows, en plein écran' : 'COVO Pro ne démarre pas avec Windows';
+        if (n.textContent !== t) n.textContent = t;
+    }
+    function paint() { var pane = document.querySelector('#covo-toolbox .tb-inp'); if (!pane) return; reconcile(); secStock(pane); secStart(pane); }
+    function boot() { paint(); setInterval(paint, 1500); window.addEventListener('storage', function (e) { if (e.key === 'covo_settings') paint(); }); }
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot); else boot();
 })();
 </script>
@@ -8062,7 +8176,7 @@ window.cpMaybeShowInstallBanner = function(){
         + '#covo-toolbox .tbf-h{display:flex;align-items:center;gap:8px;padding:10px 11px;cursor:pointer;user-select:none;-webkit-tap-highlight-color:transparent}#covo-toolbox .tbf-h:hover{background:rgba(5,150,105,.05)}#covo-toolbox .tbf-h:focus-visible{outline:2px solid var(--tb-a,#059669);outline-offset:-2px}'
         + '#covo-toolbox .tbf-h>.tb-inp-h,#covo-toolbox .tbf-h>.hdr{flex:1;min-width:0;margin:0!important;pointer-events:none}#covo-toolbox .tbf-h>.tb-inp-h small{display:none}'
         + '#covo-toolbox .tbf-s{font-size:.62rem;font-weight:800;color:var(--tb-mute,#64748b);background:rgba(100,116,139,.1);border-radius:999px;padding:3px 8px;white-space:nowrap;max-width:120px;overflow:hidden;text-overflow:ellipsis;flex:none}'
-        + '#covo-toolbox .tbf-s.g{background:rgba(34,197,94,.14);color:#15803d}#covo-toolbox .tbf-s.o{background:rgba(245,158,11,.16);color:#b45309}#covo-toolbox .tbf-s:empty{display:none}'
+        + '#covo-toolbox .tbf-s.g{background:rgba(34,197,94,.14);color:#15803d}#covo-toolbox .tbf-s.o{background:rgba(245,158,11,.16);color:#b45309}#covo-toolbox .tbf-s:empty{display:none}#covo-toolbox .tbf-s.r{background:rgba(239,68,68,.12);color:#b91c1c}'
         + '#covo-toolbox .tbf-c{width:20px;height:20px;display:flex;align-items:center;justify-content:center;color:var(--tb-mute,#64748b);font-size:.7rem;transition:transform .25s;flex:none}#covo-toolbox .tbf-on .tbf-c{transform:rotate(180deg);color:var(--tb-a,#059669)}'
         + '#covo-toolbox .tbf-b{display:grid;grid-template-rows:0fr;transition:grid-template-rows .25s ease}#covo-toolbox .tbf-on .tbf-b{grid-template-rows:1fr}#covo-toolbox .tbf-i{overflow:hidden;min-height:0}#covo-toolbox .tbf-on .tbf-i{padding:0 11px 11px}'
         + '#covo-toolbox .tb-led .hdr .cv,#covo-toolbox .tb-led .hdr .sm{display:none!important}#covo-toolbox .tb-led .bd{display:block!important;margin-top:0!important}'
@@ -8072,7 +8186,9 @@ window.cpMaybeShowInstallBanner = function(){
     // petit résumé affiché à côté du titre
     function summary(sec) {
         var t = '', cls = '', q = function (s) { return sec.querySelector(s); };
-        if (sec.classList.contains('tb-led')) { var sm = q('.hdr .sm'); t = sm && sm.textContent ? '● ' + sm.textContent : 'non connectée'; cls = sm && sm.textContent ? 'g' : ''; }
+        var ds = q('[data-sum]');
+        if (ds) { t = ds.getAttribute('data-sum') || ''; cls = ds.getAttribute('data-sc') || ''; }
+        else if (sec.classList.contains('tb-led')) { var sm = q('.hdr .sm'); t = sm && sm.textContent ? '● ' + sm.textContent : 'non connectée'; cls = sm && sm.textContent ? (/non d|recherche/.test(sm.textContent) ? (/non d/.test(sm.textContent) ? 'r' : 'o') : 'g') : ''; }
         else if (sec.classList.contains('tb-dbs')) { var b = q('[data-dbm].on'); t = b ? b.textContent.trim() : ''; }
         else if (sec.classList.contains('tb-dinv')) { var s = (q('.st') || {}).textContent || ''; var m = s.match(/(\d+)\s*compt[ée]s?.*?minimum\s*(\d+)/i); t = (m ? m[1] + '/' + m[2] + ' ' : '') + (/fait/.test(s) && !/à faire/.test(s) ? '✅ fait' : /à faire/.test(s) ? '⏳ à faire' : /D[ée]sactiv/.test(s) ? 'désactivé' : ''); cls = /✅/.test(t) ? 'g' : /⏳/.test(t) ? 'o' : ''; }
         else { var on = q('button.on,[aria-checked=true],[aria-pressed=true]'); if (on) { t = on.textContent.trim(); cls = 'g'; } else { var v = q('.tb-zm b,.tb-zm span,output'); t = v ? v.textContent.trim() : (q('[data-tbi]') ? 'Aucun' : ''); } }
@@ -8156,13 +8272,13 @@ window.cpMaybeShowInstallBanner = function(){
 </script>
 <script>
 /* 📦 Version de l'application (ajoutée automatiquement à chaque mise à jour de la suite COVO)
-   • petite mention « v95 » en bas à gauche ; un clic affiche les détails
+   • petite mention « v96 » en bas à gauche ; un clic affiche les détails
    • la version utilisée sur cet appareil est notée (covo_app_versions) pour le rapport de COVO Pro
    • COVO Pro : rapport « 📦 Versions de la suite » (version en ligne de chaque satellite, nouveautés, mises à jour à faire) */
 (function () {
     'use strict';
     if (window.COVO_VERSION) return;
-    var ME = { app: 'historique', name: 'Historique Pro', v: '95', date: '2026-12-03', maj: 'MAJ-95' };
+    var ME = { app: 'historique', name: 'Historique Pro', v: '96', date: '2026-12-03', maj: 'MAJ-96' };
     window.COVO_VERSION = ME;
     var MAN = {};            // copie du manifeste au moment de la mise à jour (sert hors ligne)
     var URL_MAN = '../versions.json';
