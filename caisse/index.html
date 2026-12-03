@@ -1065,7 +1065,7 @@ return tinf_uncompress;
 })();
 </script>
 <meta charset="UTF-8">
-<meta name="covo-version" content="v96 · 2026-12-03">
+<meta name="covo-version" content="v97 · 2026-12-03">
 <style id="covo-boot">body{visibility:hidden!important}html{background:#f4f6fb}html.covo-boot-dark{background:#0b1220}</style>
 <script>
 /* Ouverture sans « page compactée » : rien n'est affiché tant que la page n'a pas tous ses styles
@@ -11084,6 +11084,7 @@ body.dark-mode .cxui-kpi.main .v { color:#34d399; }
     'use strict';
     if (window._covoOOS) return; window._covoOOS = true;
     var IS_CX = typeof window.cxAddToCart === 'function' || !!document.getElementById('cx-products-grid');
+    var STRICT = IS_CX;   // MAJ-97 : Caisse Pro — contrôle du stock actif = article hors stock refusé (pas de « Oui »)
     function $(id) { return document.getElementById(id); }
     function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
     function C() { try { return cart; } catch (e) { return []; } }
@@ -11114,16 +11115,18 @@ body.dark-mode .cxui-kpi.main .v { color:#34d399; }
         o.innerHTML = '<div class="bx" role="alertdialog" aria-modal="true" aria-labelledby="oos-t"><div class="hd"><div class="ic">⚠️</div><h3 id="oos-t">Attention : Article non disponible en magasin.</h3></div>'
             + '<div class="bd"><div class="pr">' + (has ? '<img src="' + esc(p.img) + '" alt="">' : '<div class="ph">' + esc((p.name || '?').charAt(0).toUpperCase()) + '</div>')
             + '<div><b>' + esc(p.name) + '</b><small>Stock : ' + (kg ? st.toFixed(3) + ' kg' : st) + (q ? ' · déjà ' + (kg ? q.toFixed(3) + ' kg' : q) + ' au panier' : '') + ' · ' + eur(kg ? p.pricePerKg : p.price) + (kg ? '/kg' : '') + '</small></div></div>'
-            + '<p class="q">Souhaitez-vous rajouter quand même cet article dans le panier ?</p>'
-            + '<div class="bt"><button type="button" class="no">Non</button><button type="button" class="yes">Oui</button></div><div class="k">Entrée = Oui · Échap = Non</div></div></div>';
+            + (STRICT ? '<p class="q">🔒 Le contrôle du stock est actif : cet article ne peut pas être vendu dans Caisse Pro.</p><div class="bt"><button type="button" class="no">OK</button></div><div class="k">Vente hors stock : Admin Développeur → Boîte à outils → 🧾 Encaissement</div></div></div>'
+                : '<p class="q">Souhaitez-vous rajouter quand même cet article dans le panier ?</p>'
+            + '<div class="bt"><button type="button" class="no">Non</button><button type="button" class="yes">Oui</button></div><div class="k">Entrée = Oui · Échap = Non</div></div></div>');
         document.body.appendChild(o);
         function close() { document.removeEventListener('keydown', key, true); o.remove(); }
         function key(e) { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(); } else if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); close(); yes(); } }
         o.addEventListener('mousedown', function (e) { if (e.target === o) close(); });
         o.querySelector('.no').addEventListener('click', close);
-        o.querySelector('.yes').addEventListener('click', function () { close(); yes(); });
+        if (STRICT) yes = function () {}; else o.querySelector('.yes').addEventListener('click', function () { close(); yes(); });
         document.addEventListener('keydown', key, true);
         o.querySelector('.no').focus();
+        if (STRICT) try { if (window.covoLed && window.covoLed.refused) window.covoLed.refused('HORS STOCK'); } catch (e) {}
     }
     // Exécute fn en levant le contrôle de stock le temps de l'appel (synchrone, valeur réelle remise aussitôt)
     var forcing = 0;
@@ -13021,6 +13024,342 @@ body.dark-mode .cxui-kpi.main .v { color:#34d399; }
 </script>
 
 <script>
+/* 🛒➡️ MAJ-97 — COVO Pro → Caisse Pro : le panier suit quand on bascule en Caisse Pro (rien n'est perdu)
+   • COVO Pro : au clic sur Caisse Pro (boîte à outils, lien, logiciel Windows), si le panier est rempli il est déposé
+     (covo_cart_handoff). Il ne quitte COVO Pro qu'une fois que Caisse Pro a confirmé l'avoir repris.
+   • Caisse Pro : reprend le panier déposé (à l'ouverture, ou tout de suite si elle est déjà ouverte), l'ajoute au sien
+     et affiche l'onglet Panier. */
+(function () {
+    'use strict';
+    if (window._covoCartHandoff) return; window._covoCartHandoff = true;
+    var K = 'covo_cart_handoff', TTL = 15 * 60 * 1000;
+    var IS_CX = typeof window.cxAddToCart === 'function' || !!document.getElementById('cx-products-grid') || /\/caisse\/(index\.html)?$/i.test(location.pathname);
+    var IS_APP = !IS_CX && /\/app\/(index\.html)?$/i.test(location.pathname);
+    if (!IS_CX && !IS_APP) return;
+    function rd() { try { return JSON.parse(localStorage.getItem(K) || 'null'); } catch (e) { return null; } }
+    function wr(v) { try { localStorage.setItem(K, JSON.stringify(v)); } catch (e) {} }
+    function C() { try { return cart; } catch (e) { return null; } }
+    function toast(m, t) { try { if (typeof showScanToast === 'function') showScanToast(m, t || 'success'); } catch (e) {} }
+    var ch = null; try { ch = new BroadcastChannel('covo-cart'); } catch (e) {}
+    function post(m) { try { if (ch) ch.postMessage(m); } catch (e) {} }
+    function sig(L) { return (L || []).map(function (l) { return l.id + ':' + l.quantity + ':' + l.price; }).join('|'); }
+    function eur(n) { return (Math.round((+n || 0) * 100) / 100).toLocaleString('fr-FR', { minimumFractionDigits: 2 }) + ' €'; }
+
+    if (IS_APP) {
+        var pending = null;   // { id, sig }
+        function lineTotal(l) {
+            var q = +l.quantity || 0, pr = +l.price || 0;
+            if (l.packSize >= 2 && l.packPrice > 0 && l.unitType !== 'kg') return Math.floor(q / l.packSize) * l.packPrice + (q % l.packSize) * pr;
+            return q * pr;
+        }
+        function offer() {
+            var L = C(); if (!L || !L.length) return false;
+            var h = rd(); if (h && !h.taken && pending && h.id === pending.id && h.sig === sig(L)) { post({ t: 'handoff', id: h.id }); return true; }
+            var lines = L.map(function (l) {
+                var q = +l.quantity || 0, tot = lineTotal(l);
+                return { id: l.id, name: String(l.name || '').replace(/\s*(🏷️|🌙|📦)\s*$/u, ''), price: q ? Math.round(tot / q * 10000) / 10000 : (+l.price || 0), quantity: q, unitType: l.unitType === 'kg' ? 'kg' : 'unit',
+                    discount: l.discount || 0, tvaRate: l.tvaRate == null ? null : l.tvaRate, _oos: !!l._oos, _reserved: !!l._reserved, _resvIds: l._resvIds || undefined };
+            });
+            var id = Date.now().toString(36) + Math.random().toString(36).slice(2, 6), u = null;
+            try { u = currentUser ? (currentUser.username || currentUser.name) : null; } catch (e) {}
+            var total = L.reduce(function (s, l) { return s + lineTotal(l); }, 0);
+            pending = { id: id, sig: sig(L) };
+            wr({ id: id, at: Date.now(), from: 'COVO Pro', user: u, lines: lines, total: total, sig: pending.sig });
+            post({ t: 'handoff', id: id });
+            return true;
+        }
+        function done(id) {
+            if (!pending || pending.id !== id) return;
+            var L = C(), same = L && sig(L) === pending.sig; pending = null;
+            if (!same) { toast('🛒 Panier envoyé à Caisse Pro (le panier d’ici a changé entre-temps : il est conservé)', 'info'); return; }
+            try { L.length = 0; } catch (e) {}
+            try { if (typeof updateCartUI === 'function') updateCartUI(); } catch (e) {}
+            toast('🛒 Panier transféré dans Caisse Pro');
+        }
+        if (ch) ch.addEventListener('message', function (ev) { var m = ev.data || {}; if (m.t === 'took') done(m.id); });
+        window.addEventListener('storage', function (e) { if (e.key === K) { var h = rd(); if (h && h.taken) done(h.id); } });
+        window.addEventListener('focus', function () { var h = rd(); if (h && h.taken && pending) done(h.id); });
+        // Tous les chemins vers Caisse Pro
+        var RX = /(^|\/)caisse\/?(index\.html)?(#|\?|$)/i;
+        window.addEventListener('click', function (e) {
+            var t = e.target && e.target.closest ? e.target.closest('[data-sat],a[href],[onclick]') : null; if (!t) return;
+            var go = t.getAttribute('data-sat') === 'caisse' || (t.tagName === 'A' && RX.test((t.getAttribute('href') || '').replace(/^\.\.\//, '')))
+                || /openApp\(\s*['"]caisse['"]|['"]\.\.\/caisse\/?['"]/.test(t.getAttribute('onclick') || '');
+            if (go) offer();
+        }, true);
+        var wo = window.open; window.open = function (u) { try { if (u && RX.test(String(u).replace(/^\.\.\//, ''))) offer(); } catch (e) {} return wo.apply(window, arguments); };
+        var hookD = function () { var D = window.covoDesktop; if (!D || typeof D.openApp !== 'function' || D.openApp._cho) return; var o = D.openApp; var w = function (a) { if (a === 'caisse') offer(); return o.apply(this, arguments); }; w._cho = true; try { D.openApp = w; } catch (e) {} };
+        hookD(); setTimeout(hookD, 1500); setTimeout(hookD, 5000);
+        window.covoCartHandoff = { offer: offer };
+    }
+
+    if (IS_CX) {
+        var busy = false;
+        function take() {
+            if (busy) return; var h = rd(); if (!h || h.taken || !h.lines || !h.lines.length || Date.now() - (h.at || 0) > TTL) return;
+            var L = C(); if (!L || typeof window.cxRenderCart !== 'function') return;
+            busy = true; h.taken = Date.now(); wr(h);
+            var n = 0;
+            h.lines.forEach(function (x) {
+                var same = L.filter(function (l) { return String(l.id) === String(x.id) && (l.unitType || 'unit') === x.unitType && Math.abs((+l.price || 0) - x.price) < 0.0001 && !l._resv; })[0];
+                if (same) same.quantity = x.unitType === 'kg' ? +((+same.quantity || 0) + x.quantity).toFixed(3) : (+same.quantity || 0) + x.quantity;
+                else { var l = { id: x.id, name: x.name, price: x.price, quantity: x.quantity, unitType: x.unitType, _fromCovo: true }; if (x.discount) l.discount = x.discount; if (x.tvaRate != null) l.tvaRate = x.tvaRate; if (x._oos) l._oos = true; if (x._reserved) { l._reserved = true; l._resvIds = x._resvIds; } L.push(l); }
+                n += x.unitType === 'kg' ? 1 : x.quantity;
+            });
+            try { cxRenderCart(); } catch (e) {} try { cxRenderProducts(); } catch (e) {} try { cxUpdateCartBadge(); } catch (e) {}
+            try { if (typeof window.cxSwitchTab === 'function') window.cxSwitchTab('panier'); } catch (e) {}
+            post({ t: 'took', id: h.id });
+            toast('🛒 Panier de COVO Pro repris : ' + n + ' article' + (n > 1 ? 's' : '') + ' · ' + eur(h.total));
+            busy = false;
+        }
+        if (ch) ch.addEventListener('message', function (ev) { var m = ev.data || {}; if (m.t === 'handoff') setTimeout(take, 50); });
+        window.addEventListener('storage', function (e) { if (e.key === K) setTimeout(take, 50); });
+        window.addEventListener('focus', function () { setTimeout(take, 50); });
+        var tries = 0, iv = setInterval(function () { take(); if (++tries > 20) clearInterval(iv); }, 700);
+    }
+})();
+</script>
+
+<script>
+/* 🧾 MAJ-97 — Caisse Pro : « Valider » ouvre une fenêtre d'encaissement au centre de l'écran
+   Montant à encaisser · modes de paiement (tuiles) · saisie (espèces + boutons rapides + monnaie et billets à rendre, mixte…)
+   · fidélité · aide à la vérification de caisse (bloque si une ligne est ❌) · Annuler et vider / Retour / Encaisser.
+   Les vrais champs de Caisse Pro sont déplacés dans la fenêtre puis remis à leur place : SumUp, fidélité, échéancier… fonctionnent à l'identique. */
+(function () {
+    'use strict';
+    if (window._covoCxValModal) return; window._covoCxValModal = true;
+    if (!document.getElementById('cx-validate-btn')) return;
+    function $(id) { return document.getElementById(id); }
+    function C() { try { return cart; } catch (e) { return []; } }
+    function P() { try { return products; } catch (e) { return []; } }
+    function eur(n) { return (Math.round((+n || 0) * 100) / 100).toLocaleString('fr-FR', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' €'; }
+    function num(v) { return parseFloat(String(v == null ? '' : v).replace(',', '.')) || 0; }
+    function esc(s) { return String(s == null ? '' : s).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); }
+    function total() { try { return cxCartTotal(); } catch (e) { return C().reduce(function (s, l) { return s + (+l.price || 0) * (+l.quantity || 0); }, 0); } }
+    function method() { try { return cxPayMethod; } catch (e) { var s = $('cx-payment-method'); return s ? s.value : 'cb'; } }
+    function client() { try { return typeof cxGetPickedClient === 'function' ? cxGetPickedClient() : null; } catch (e) { return null; } }
+    function user() { try { if (typeof currentUser !== 'undefined' && currentUser) return currentUser; } catch (e) {} try { return JSON.parse(localStorage.getItem('covo_current_user') || 'null'); } catch (e) { return null; } }
+    function noStock() { return !!(window.covoNoStockCheck && window.covoNoStockCheck()); }
+    function prod(id) { return P().filter(function (x) { return String(x.id) === String(id); })[0] || null; }
+    var ICON = { cb: '💳', cash: '💶', ticket: '🎟️', mixed: '💳💶', credit: '📒', echel: '📅' };
+    var LBL = { cb: 'Carte bancaire', cash: 'Espèces', ticket: 'Ticket restaurant', mixed: 'Paiement multiple', credit: 'Crédit client', echel: '2× / 3×' };
+    var CSS = '#cvm{position:fixed;inset:0;z-index:2147482000;background:rgba(15,23,42,.55);backdrop-filter:blur(4px);display:flex;align-items:center;justify-content:center;padding:14px;font-family:inherit}'
+        + '#cvm .md{width:min(900px,100%);max-height:calc(100vh - 28px);background:var(--bg-card,#fff);color:var(--text-main,#0f172a);border-radius:24px;box-shadow:0 30px 90px rgba(0,0,0,.45);display:flex;flex-direction:column;overflow:hidden;animation:cvmPop .2s cubic-bezier(.2,1.3,.4,1)}@keyframes cvmPop{from{transform:scale(.95);opacity:0}}'
+        + '#cvm .mh{display:flex;align-items:center;gap:12px;padding:14px 18px;background:linear-gradient(135deg,#064e3b,#0f766e);color:#fff;flex:none}#cvm .mh .am{margin-left:auto;text-align:right}#cvm .mh .am small{display:block;opacity:.8;font-size:.66rem;font-weight:800;letter-spacing:.06em;text-transform:uppercase}#cvm .mh .am b{font-size:1.9rem;font-weight:950;letter-spacing:-.02em}'
+        + '#cvm .mh .x{width:36px;height:36px;border-radius:10px;border:none;background:rgba(255,255,255,.16);color:#fff;font-size:1rem;cursor:pointer;flex:none}'
+        + '#cvm .mb{display:grid;grid-template-columns:1.3fr 1fr;gap:14px;padding:16px 18px;overflow:auto;min-height:0}@media(max-width:760px){#cvm .mb{grid-template-columns:1fr}}'
+        + '#cvm .bx{border:1.5px solid var(--border-color,rgba(0,0,0,.1));border-radius:16px;padding:12px;min-width:0}#cvm .bx+.bx{margin-top:12px}#cvm .bx h4{margin:0 0 9px;font-size:.68rem;letter-spacing:.07em;text-transform:uppercase;color:var(--text-muted,#475569)}'
+        + '#cvm .pm{display:grid;grid-template-columns:repeat(3,1fr);gap:7px}#cvm .pm button{min-height:58px;border-radius:13px;border:1.5px solid var(--border-color,rgba(0,0,0,.1));background:var(--bg-card,#fff);color:inherit;font-weight:800;font-size:.74rem;cursor:pointer;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;font-family:inherit;padding:4px}#cvm .pm button i{font-style:normal;font-size:1.2rem}'
+        + '#cvm .pm button.on{border-color:#059669;background:rgba(5,150,105,.09);box-shadow:0 0 0 3px rgba(5,150,105,.16)}'
+        + '#cvm .cvm-pay .cx-pay-box{margin:10px 0 0!important;padding:0!important;border:none!important;box-shadow:none!important;background:transparent!important}#cvm .cvm-pay .cx-pay-box>label:first-child,#cvm .cvm-pay #cx-payment-method{display:none!important}'
+        + '#cvm #cx-amount-received,#cvm #cx-mixed-cb,#cvm #cx-mixed-cash{height:48px;font-size:1.25rem;font-weight:900;text-align:right}'
+        + '#cvm .qk{display:grid;grid-template-columns:repeat(5,1fr);gap:5px;margin-top:6px}#cvm .qk button{height:36px;border-radius:9px;border:1.5px solid var(--border-color,rgba(0,0,0,.1));background:var(--bg-card-2,#f1f5f9);color:inherit;font-weight:800;cursor:pointer;font-family:inherit;font-size:.78rem}'
+        + '#cvm .bills{display:flex;gap:4px;flex-wrap:wrap;margin-top:6px}#cvm .bills:empty{display:none}#cvm .bills span{font-size:.7rem;font-weight:800;padding:3px 7px;border-radius:7px;background:#fef3c7;color:#92400e}'
+        + '#cvm .ck{margin:0;padding:0;list-style:none}#cvm .ck li{display:flex;gap:8px;align-items:flex-start;padding:6px 0;font-size:.8rem;border-bottom:1px dashed var(--border-color,rgba(0,0,0,.12))}#cvm .ck li:last-child{border:none}#cvm .ck .s{flex:none;width:20px;text-align:center}#cvm .ck b{margin-left:auto;white-space:nowrap;padding-left:8px}#cvm .ck li.w{color:#b45309}#cvm .ck li.r{color:#dc2626}'
+        + '#cvm .lg{font-size:.68rem;color:var(--text-muted,#64748b);margin:10px 2px 0}'
+        + '#cvm .mf{display:grid;grid-template-columns:1fr 1fr 2fr;gap:8px;padding:12px 18px;border-top:1px solid var(--border-color,rgba(0,0,0,.08));background:var(--bg-card-2,#f8fafc);flex:none}'
+        + '#cvm .mf button{height:50px;border-radius:13px;font-weight:900;font-size:.9rem;cursor:pointer;font-family:inherit}#cvm .clr{border:none;background:#fee2e2;color:#b91c1c}#cvm .bk{border:1.5px solid var(--border-color,rgba(0,0,0,.12));background:var(--bg-card,#fff);color:inherit}'
+        + '#cvm .go{border:none;background:linear-gradient(135deg,#059669,#064e3b);color:#fff;box-shadow:0 8px 20px -8px rgba(5,150,105,.7)}#cvm .go:disabled{opacity:.5;cursor:not-allowed;box-shadow:none;background:#94a3b8}'
+        + '@media(max-width:560px){#cvm .mf{grid-template-columns:1fr 1fr}#cvm .mf .go{grid-column:1/-1;order:-1}#cvm .pm{grid-template-columns:repeat(2,1fr)}#cvm .mh .am b{font-size:1.45rem}}';
+    function css() { if ($('cvm-css')) return; var s = document.createElement('style'); s.id = 'cvm-css'; s.textContent = CSS; document.head.appendChild(s); }
+
+    var ov = null, moved = [], tick = 0, pass = false, mine = null;
+    function moveIn(el, into) { if (!el) return; moved.push({ el: el, p: el.parentNode, n: el.nextSibling }); into.appendChild(el); }
+    function restore() { for (var i = moved.length - 1; i >= 0; i--) { var m = moved[i]; try { if (m.n && m.n.parentNode === m.p) m.p.insertBefore(m.el, m.n); else m.p.appendChild(m.el); } catch (e) {} } moved = []; var q = $('cvm-qk'); if (q) q.remove(); var b = $('cvm-bills'); if (b) b.remove(); }
+    function setMethod(v) { try { cxSelectPayMethod(v); } catch (e) { var s = $('cx-payment-method'); if (s) { s.value = v; s.dispatchEvent(new Event('change', { bubbles: true })); } } upd(); if (v === 'cash') setTimeout(function () { var i = $('cx-amount-received'); if (i) i.focus(); }, 40); }
+    function bills(v) { var D = [50, 20, 10, 5, 2, 1, .5, .2, .1, .05, .02, .01], o = [], r = Math.round(v * 100); D.forEach(function (d) { var c = Math.round(d * 100), n = Math.floor(r / c); if (n) { o.push(n + ' × ' + (d >= 1 ? d + ' €' : Math.round(d * 100) + ' c')); r -= n * c; } }); return o; }
+    function checks() {
+        var L = C(), T = total(), m = method(), out = [], items = 0;
+        L.forEach(function (l) { items += l.unitType === 'kg' ? 1 : (+l.quantity || 0); });
+        out.push(['✅', 'Articles dans le panier', items + ' (' + L.length + ' ligne' + (L.length > 1 ? 's' : '') + ')']);
+        out.push(['✅', 'Total recalculé ligne par ligne', eur(T)]);
+        if (noStock()) out.push(['🟠', 'Vente sans contrôle de stock (option active)', '', 'w']);
+        else {
+            var need = {}; L.forEach(function (l) { if (!l._resv) need[l.id] = (need[l.id] || 0) + (+l.quantity || 0); });
+            var bad = []; Object.keys(need).forEach(function (id) { var p = prod(id); if (p && !p.freeStock && need[id] > (+p.stock || 0) + 1e-9) bad.push(p.name + ' (stock ' + (+p.stock || 0) + ')'); });
+            out.push(bad.length ? ['❌', 'Hors stock : ' + bad.join(', '), 'à retirer', 'r'] : ['✅', 'Stock disponible pour toutes les lignes', '']);
+        }
+        var promo = L.filter(function (l) { return (+l.discount || 0) > 0 || l._lpromo || l.loyaltyPromo; }).length; if (promo) out.push(['✅', 'Promotion appliquée', promo + ' ligne' + (promo > 1 ? 's' : '')]);
+        L.forEach(function (l) { if (l.unitType !== 'kg' && (+l.quantity || 0) >= 10) out.push(['🟠', 'Grande quantité : vérifier « ' + l.name + ' × ' + l.quantity + ' »', '', 'w']); });
+        var cli = client();
+        if (m === 'cash') { var rc = num(($('cx-amount-received') || {}).value), ch = rc - T; if (!rc) out.push(['🟠', 'Saisir le montant reçu', '', 'w']); else if (ch < -0.004) out.push(['❌', 'Montant reçu insuffisant', 'manque ' + eur(-ch), 'r']); else out.push(['✅', 'Monnaie à rendre', eur(ch)]); }
+        if (m === 'mixed') { var mr = T - num(($('cx-mixed-cb') || {}).value) - num(($('cx-mixed-cash') || {}).value); out.push(mr > 0.004 ? ['❌', 'CB + espèces inférieur au total', 'reste ' + eur(mr), 'r'] : ['✅', 'CB + espèces couvrent le total', mr < -0.004 ? 'rendre ' + eur(-mr) : '']); }
+        if ((m === 'credit' || m === 'echel') && !cli) out.push(['❌', 'Client fidélité obligatoire pour ce mode', 'à choisir', 'r']);
+        out.push(cli ? ['✅', 'Client fidélité', cli.name || cli.nom || ((cli.firstName || '') + ' ' + (cli.lastName || '')).trim() || 'sélectionné'] : ['➖', 'Client fidélité', 'aucun (optionnel)']);
+        out.push(['✅', 'Tiroir-caisse : ' + (m === 'cash' || m === 'mixed' ? 's’ouvrira à l’encaissement' : 'pas d’ouverture'), '']);
+        return out;
+    }
+    function upd() {
+        if (!ov) return; var T = total(), m = method(), L = C();
+        if (!L.length) { close(); return; }
+        ov.querySelector('.am b').textContent = eur(T);
+        var u = user(), items = L.reduce(function (s, l) { return s + (l.unitType === 'kg' ? 1 : (+l.quantity || 0)); }, 0);
+        ov.querySelector('.sub').textContent = items + ' article' + (items > 1 ? 's' : '') + ' · ' + (u ? 'Caissier : ' + (u.username || u.name) : '');
+        ov.querySelectorAll('.pm button').forEach(function (b) { b.classList.toggle('on', b.getAttribute('data-m') === m); });
+        var bl = $('cvm-bills'); if (bl) { var rc = num(($('cx-amount-received') || {}).value), ch = rc - T; var h = m === 'cash' && rc && ch > 0.004 ? bills(ch).map(function (b) { return '<span>' + b + '</span>'; }).join('') : ''; if (bl.innerHTML !== h) bl.innerHTML = h; }
+        var c = checks(), html = c.map(function (x) { return '<li class="' + (x[3] || '') + '"><span class="s">' + x[0] + '</span><span>' + esc(x[1]) + '</span><b>' + esc(x[2]) + '</b></li>'; }).join('');
+        var ck = ov.querySelector('.ck'); if (ck.innerHTML !== html) ck.innerHTML = html;
+        var blk = c.some(function (x) { return x[0] === '❌'; }), go = ov.querySelector('.go');
+        go.disabled = blk; var t = blk ? '⛔ Corriger avant d’encaisser' : (m === 'cb' || m === 'ticket' ? '✅ Encaisser ' : '✅ Encaisser ') + eur(T); if (go.textContent !== t) go.textContent = t;
+    }
+    function open() {
+        if (ov) return; css();
+        var sel = $('cx-payment-method'), opts = sel ? Array.prototype.map.call(sel.options, function (o) { return o.value; }) : Object.keys(LBL);
+        ov = document.createElement('div'); ov.id = 'cvm';
+        ov.innerHTML = '<div class="md" role="dialog" aria-modal="true" aria-labelledby="cvm-t"><div class="mh"><span style="font-size:1.5rem">🧾</span><div><b id="cvm-t" style="font-size:1rem">Encaissement</b><div class="sub" style="font-size:.75rem;opacity:.85"></div></div>'
+            + '<div class="am"><small>Montant à encaisser</small><b>0,00 €</b></div><button type="button" class="x" data-a="back" title="Retour au panier (Échap)">✕</button></div>'
+            + '<div class="mb"><div><div class="bx cvm-pay"><h4>💳 Mode de paiement</h4><div class="pm">'
+            + opts.map(function (v) { return '<button type="button" data-m="' + esc(v) + '"><i>' + (ICON[v] || '💰') + '</i>' + esc(LBL[v] || v) + '</button>'; }).join('')
+            + '</div></div><div class="bx cvm-fid"><h4>🎁 Fidélité</h4></div></div>'
+            + '<div class="bx"><h4>🩺 Vérification de caisse</h4><ul class="ck"></ul><p class="lg">Tout doit être ✅ avant d’encaisser. 🟠 = à vérifier · ❌ = bloque l’encaissement.</p></div></div>'
+            + '<div class="mf"><button type="button" class="clr" data-a="clear">🗑️ Annuler et vider</button><button type="button" class="bk" data-a="back">↩ Retour</button><button type="button" class="go" data-a="go">✅ Encaisser</button></div></div>';
+        document.body.appendChild(ov);
+        var pick = $('cx-client-picker'); moveIn(pick, ov.querySelector('.cvm-fid')); if (pick) pick.style.display = '';
+        if (!pick) ov.querySelector('.cvm-fid').style.display = 'none';
+        moveIn($('cx-pay-box'), ov.querySelector('.cvm-pay'));
+        if ($('cxui-tiles')) ov.querySelector('.pm').style.display = 'none';   // tuiles de Caisse Pro déjà présentes : on garde les siennes
+        var ci = $('cx-pay-cash-inputs');
+        if (ci && !ci.querySelector('.cxui-cash')) { var q = document.createElement('div'); q.id = 'cvm-qk'; q.className = 'qk'; q.innerHTML = '<button type="button" data-q="x">Compte juste</button><button type="button" data-q="5">+5 €</button><button type="button" data-q="10">+10 €</button><button type="button" data-q="20">+20 €</button><button type="button" data-q="50">+50 €</button>'; ci.appendChild(q);
+            q.addEventListener('click', function (e) { var b = e.target.closest('button'); if (!b) return; var i = $('cx-amount-received'); if (!i) return; var T = total(); i.value = b.getAttribute('data-q') === 'x' ? T.toFixed(2) : (num(i.value) + (+b.getAttribute('data-q'))).toFixed(2); i.dispatchEvent(new Event('input', { bubbles: true })); try { cxComputeChange(); } catch (x) {} upd(); }); }
+        var cl = $('cx-change-line'), bl = document.createElement('div'); bl.id = 'cvm-bills'; bl.className = 'bills'; if (cl && cl.parentNode) cl.parentNode.insertBefore(bl, cl.nextSibling); else ov.querySelector('.cvm-pay').appendChild(bl);
+        try { cxSelectPayMethod(method()); } catch (e) {}
+        ov.addEventListener('click', function (e) {
+            var b = e.target.closest('[data-m],[data-a]'); if (!b || !ov.contains(b)) return;
+            if (b.hasAttribute('data-m') && b.closest('.pm')) { setMethod(b.getAttribute('data-m')); return; }
+            var a = b.getAttribute('data-a');
+            if (a === 'back') close(); else if (a === 'clear') { close(); try { cxClearCart(); } catch (x) {} } else if (a === 'go') pay();
+        });
+        ov.addEventListener('input', function () { setTimeout(upd, 0); }, true);
+        ov.addEventListener('mousedown', function (e) { if (e.target === ov) close(); });
+        document.addEventListener('keydown', key, true);
+        tick = setInterval(upd, 400); upd();
+        setTimeout(function () { var g = ov && ov.querySelector('.go'); if (g && !g.disabled && method() !== 'cash') g.focus(); else if (method() === 'cash') { var i = $('cx-amount-received'); if (i) i.focus(); } }, 60);
+    }
+    function key(e) {
+        if (!ov || document.querySelector('#oos-ov,#cx-owner-modal[style*="flex"],#sumup-pay-ov')) return;
+        if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(); }
+        else if (e.key === 'Enter' && !e.shiftKey) { var t = e.target; if (t && t.closest && (t.closest('#cx-client-picker') || t.tagName === 'BUTTON' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT')) return; e.preventDefault(); e.stopPropagation(); pay(); }
+        else if (e.key === 'F9') { e.preventDefault(); e.stopPropagation(); pay(); }
+    }
+    function close() { if (!ov) return; clearInterval(tick); document.removeEventListener('keydown', key, true); restore(); ov.remove(); ov = null; try { cxSelectPayMethod(method()); } catch (e) {} }
+    function pay() { if (!ov) return; var g = ov.querySelector('.go'); upd(); if (g.disabled) { var r = ov.querySelector('.ck li.r'); if (r) { r.animate([{ transform: 'translateX(0)' }, { transform: 'translateX(-6px)' }, { transform: 'translateX(6px)' }, { transform: 'translateX(0)' }], { duration: 260 }); } return; }
+        close(); pass = true; try { window.cxValidateSale(); } finally { pass = false; } }
+    function hook() {
+        var o = window.cxValidateSale; if (typeof o !== 'function' || o === mine) return;
+        var w = function () {
+            if (pass || window._cxSumupBypass || window._covoCvmOff) return o.apply(this, arguments);
+            if (ov) { pay(); return; }                                  // ex. « Envoyer sur le terminal » cliqué dans la fenêtre
+            if (!C().length) return o.apply(this, arguments);
+            open();
+        };
+        w._cvm = true; mine = w; for (var k in o) { try { if (!(k in w)) w[k] = o[k]; } catch (e) {} } window.cxValidateSale = w; try { cxValidateSale = w; } catch (e) {}
+    }
+    hook(); var n = 0, iv = setInterval(function () { hook(); if (++n > 40) clearInterval(iv); }, 500);
+    window.covoCxValModal = { open: open, close: close, isOpen: function () { return !!ov; } };
+})();
+</script>
+
+<script>
+/* ⏻ MAJ-97 — Bouton « Fermer » dans la bande du haut de chaque satellite, avec confirmation.
+   Admin Développeur : la fermeture ne sauvegarde JAMAIS automatiquement (avertissement si des modifications ne sont pas envoyées).
+   Autres utilisateurs : s'il reste un envoi Drive en attente, « Sauvegarder et fermer ». */
+(function () {
+    'use strict';
+    if (window._covoSatClose) return; window._covoSatClose = true;
+    var ME = ((location.pathname.match(/\/([a-z]+)\/(?:index\.html)?$/i) || [])[1] || '').toLowerCase();
+    if (!ME || ME === 'app') return;
+    var NAMES = { caisse: 'Caisse Pro', gestion: 'Gestion Pro', appro: 'Approvisionnement Pro', finances: 'Finances Pro', historique: 'Historique Pro', clotures: 'Clôtures Pro', fidelite: 'Fidélité Pro', admin: 'Admin Pro', visites: 'Visites Pro', projets: 'Projets Pro', reception: 'Réception Pro' };
+    var NAME = NAMES[ME] || 'cette application';
+    function $(id) { return document.getElementById(id); }
+    function rd(k) { try { return JSON.parse(localStorage.getItem(k) || 'null'); } catch (e) { return null; } }
+    function user() { try { if (typeof currentUser !== 'undefined' && currentUser) return currentUser; } catch (e) {} return rd('covo_current_user'); }
+    function isDev() { var u = user(); if (u && (u.isMaster || u.id === 'USR-MASTER')) return true; try { return typeof cpIsMasterDev === 'function' && !!cpIsMasterDev(); } catch (e) { return false; } }
+    function connected() { try { return !!_cpConnected; } catch (e) { return false; } }
+    function saving() { try { return !!_cpSaving; } catch (e) { return false; } }
+    function pending() {
+        var p = false;
+        try { if (window._cpMasterDirty > 0) p = true; } catch (e) {}
+        try { if (_cpDirtySince) p = true; } catch (e) {}
+        try { if (window.CovoSync && typeof window.CovoSync.pending === 'function' && window.CovoSync.pending()) p = true; } catch (e) {}
+        var bar = $('cp-master-save-bar'); if (bar && bar.style.display && bar.style.display !== 'none') p = true;
+        return p;
+    }
+    var CSS = '.scl-btn{height:34px;display:inline-flex;align-items:center;gap:6px;padding:0 12px;border-radius:9px;border:1.5px solid #fecaca;background:#fff;color:#dc2626;font-weight:900;font-size:.8rem;cursor:pointer;transition:background .15s,color .15s,box-shadow .15s;flex:none;font-family:inherit;white-space:nowrap}'
+        + '.scl-btn:hover,.scl-btn:focus-visible{background:#dc2626;color:#fff;border-color:#dc2626;box-shadow:0 6px 16px -6px rgba(220,38,38,.6);outline:none}.scl-btn i{font-style:normal;font-size:.95rem;line-height:1}'
+        + '[data-theme=dark] .scl-btn,.dark-mode .scl-btn,body.dark .scl-btn{background:transparent;border-color:rgba(248,113,113,.5);color:#f87171}'
+        + '@media(max-width:640px){.scl-btn .t{display:none}.scl-btn{padding:0 10px}}'
+        + '#scl-ov{position:fixed;inset:0;z-index:2147483200;background:rgba(15,23,42,.55);backdrop-filter:blur(4px);display:flex;align-items:center;justify-content:center;padding:16px;font-family:inherit}'
+        + '#scl-ov .md{width:min(410px,100%);background:var(--bg-card,#fff);color:var(--text-main,#0f172a);border-radius:22px;overflow:hidden;box-shadow:0 30px 80px rgba(0,0,0,.4);animation:sclPop .2s cubic-bezier(.2,1.3,.4,1)}@keyframes sclPop{from{transform:scale(.93);opacity:0}}'
+        + '#scl-ov .mh{padding:22px 20px 14px;text-align:center}#scl-ov .ic{width:62px;height:62px;margin:0 auto 10px;border-radius:50%;background:#fee2e2;color:#dc2626;font-size:28px;display:flex;align-items:center;justify-content:center;box-shadow:0 0 0 8px rgba(254,226,226,.45)}'
+        + '#scl-ov .mh b{font-size:1.1rem;display:block}#scl-ov .mh p{margin:6px 0 0;color:var(--text-muted,#64748b);font-size:.82rem}'
+        + '#scl-ov .inf{margin:0 18px 4px;border-radius:12px;padding:9px 12px;font-size:.78rem;font-weight:700;line-height:1.35}#scl-ov .inf.ok{background:rgba(34,197,94,.1);color:#166534}#scl-ov .inf.w{background:rgba(245,158,11,.13);color:#92400e}#scl-ov .inf.d{background:rgba(124,58,237,.1);color:#5b21b6}'
+        + '#scl-ov .mf{display:grid;grid-template-columns:1fr 1fr;gap:8px;padding:14px 18px 16px}#scl-ov .mf button{height:46px;border-radius:13px;font-weight:900;font-size:.9rem;cursor:pointer;font-family:inherit}'
+        + '#scl-ov .no{border:1.5px solid var(--border-color,#e2e8f0);background:var(--bg-card,#fff);color:inherit}#scl-ov .yes{border:none;background:linear-gradient(135deg,#ef4444,#b91c1c);color:#fff;box-shadow:0 8px 20px -8px rgba(220,38,38,.7)}#scl-ov .yes:disabled{opacity:.6}'
+        + '#scl-ov .kb{text-align:center;font-size:.68rem;color:var(--text-muted,#94a3b8);margin:-6px 0 14px}'
+        + '#scl-done{position:fixed;inset:0;z-index:2147483300;background:#0f172a;color:#fff;display:flex;align-items:center;justify-content:center;flex-direction:column;gap:10px;text-align:center;padding:20px;font-family:inherit}#scl-done button{height:42px;padding:0 18px;border-radius:11px;border:none;font-weight:800;cursor:pointer;font-family:inherit}';
+    function css() { if ($('scl-css')) return; var s = document.createElement('style'); s.id = 'scl-css'; s.textContent = CSS; document.head.appendChild(s); }
+    function esc(s) { return String(s).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); }
+    function host() {
+        var tb = $('cp-topbar'); if (tb) return tb;
+        var h = document.querySelector('header#top .row, header.top .row, header#top, header.top'); return h;
+    }
+    function place() {
+        if ($('scl-btn')) return; var h = host(); if (!h) return; css();
+        var b = document.createElement('button'); b.type = 'button'; b.id = 'scl-btn'; b.className = 'scl-btn'; b.title = 'Fermer ' + NAME;
+        b.setAttribute('aria-label', 'Fermer ' + NAME); b.innerHTML = '<i>⏻</i><span class="t">Fermer</span>';
+        b.addEventListener('click', function (e) { e.preventDefault(); e.stopPropagation(); ask(); });
+        h.appendChild(b);
+    }
+    function ask() {
+        if ($('scl-ov')) return; css();
+        var dev = isDev(), pend = pending(), con = connected(), mode = dev ? (pend ? 'dev' : 'ok') : (pend && con ? 'save' : pend ? 'local' : 'ok');
+        var info = mode === 'dev' ? '<div class="inf d">🛠️ Admin Développeur : aucune sauvegarde automatique à la fermeture.</div><div class="inf w" style="margin-top:6px">⚠️ Des modifications ne sont pas encore envoyées sur Drive. Pour les garder sur Drive, utilisez d’abord le bouton de sauvegarde.</div>'
+            : mode === 'dev0' ? '' : mode === 'save' ? '<div class="inf w">⚠️ Un envoi vers Google Drive est en attente</div>'
+            : mode === 'local' ? '<div class="inf w">💾 Les modifications sont gardées sur cet ordinateur et partiront sur Drive avec COVO Pro.</div>'
+            : '<div class="inf ok">✅ Toutes les données sont sauvegardées</div>';
+        if (dev && !pend) info = '<div class="inf d">🛠️ Admin Développeur : aucune sauvegarde automatique à la fermeture.</div>';
+        var yes = mode === 'save' ? '💾 Sauvegarder et fermer' : mode === 'dev' ? '⏻ Fermer sans sauvegarder' : '⏻ Oui, fermer';
+        var o = document.createElement('div'); o.id = 'scl-ov';
+        o.innerHTML = '<div class="md" role="alertdialog" aria-modal="true" aria-labelledby="scl-t"><div class="mh"><div class="ic">⏻</div><b id="scl-t">Fermer ' + esc(NAME) + ' ?</b><p>La fenêtre se ferme et vous revenez sur COVO Pro.</p></div>'
+            + info + '<div class="mf"><button type="button" class="no">Annuler</button><button type="button" class="yes">' + yes + '</button></div><div class="kb">Entrée = fermer · Échap = annuler</div></div>';
+        document.body.appendChild(o);
+        function close() { document.removeEventListener('keydown', key, true); o.remove(); }
+        function key(e) { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(); } else if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); go(); } }
+        function go() {
+            var y = o.querySelector('.yes'); if (y.disabled) return;
+            if (mode !== 'save') { close(); quit(); return; }
+            y.disabled = true; y.textContent = '💾 Sauvegarde…';
+            try { clearTimeout(window._cpAutoSaveTimer); } catch (e) {}
+            try { _cpDirtySince = 0; } catch (e) {}
+            try { if (typeof cpDriveBackupNow === 'function') cpDriveBackupNow(true, 'fermeture'); } catch (e) {}
+            var t0 = Date.now(), iv = setInterval(function () { if ((!saving() && Date.now() - t0 > 600) || Date.now() - t0 > 12000) { clearInterval(iv); close(); quit(); } }, 250);
+        }
+        o.addEventListener('mousedown', function (e) { if (e.target === o) close(); });
+        o.querySelector('.no').addEventListener('click', close);
+        o.querySelector('.yes').addEventListener('click', go);
+        document.addEventListener('keydown', key, true);
+        setTimeout(function () { o.querySelector('.yes').focus(); }, 30);
+    }
+    function quit() {
+        try { var bc = new BroadcastChannel('covo-presence'); bc.postMessage({ t: 'focus', app: 'app' }); bc.close(); } catch (e) {}
+        try { if (window.opener && !window.opener.closed) window.opener.focus(); } catch (e) {}
+        window._covoClosing = true;
+        try { window.close(); } catch (e) {}
+        setTimeout(function () {              // le navigateur refuse de fermer un onglet ouvert à la main
+            if (window.closed) return; css();
+            var d = document.createElement('div'); d.id = 'scl-done';
+            d.innerHTML = '<div style="font-size:42px">⏻</div><b style="font-size:1.25rem">' + esc(NAME) + ' est fermé</b><span style="opacity:.7;font-size:.85rem">Vous pouvez fermer cet onglet.</span><div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:center;margin-top:6px"><button type="button" data-a="covo" style="background:#22c55e;color:#fff">↩ Revenir à COVO Pro</button><button type="button" data-a="re">🔄 Rouvrir ' + esc(NAME) + '</button></div>';
+            d.addEventListener('click', function (e) { var b = e.target.closest('button'); if (!b) return; if (b.getAttribute('data-a') === 're') location.reload(); else location.href = new URL('../app/', location.href).href; });
+            document.body.appendChild(d);
+        }, 350);
+    }
+    function boot() { place(); var n = 0, iv = setInterval(function () { place(); if (++n > 30) clearInterval(iv); }, 1000); }
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot); else boot();
+    window.covoSatClose = { ask: ask };
+})();
+</script>
+
+<script>
 /* 📊 COVO — mémorise quelles applis sont utilisées (jours d'utilisation, 30 derniers jours) pour précharger intelligemment celles qui servent vraiment (MAJ-60). Aucune donnée personnelle, reste sur l'appareil. */
 (function () {
     'use strict';
@@ -13037,13 +13376,13 @@ body.dark-mode .cxui-kpi.main .v { color:#34d399; }
 
 <script>
 /* 📦 Version de l'application (ajoutée automatiquement à chaque mise à jour de la suite COVO)
-   • petite mention « v96 » en bas à gauche ; un clic affiche les détails
+   • petite mention « v97 » en bas à gauche ; un clic affiche les détails
    • la version utilisée sur cet appareil est notée (covo_app_versions) pour le rapport de COVO Pro
    • COVO Pro : rapport « 📦 Versions de la suite » (version en ligne de chaque satellite, nouveautés, mises à jour à faire) */
 (function () {
     'use strict';
     if (window.COVO_VERSION) return;
-    var ME = { app: 'caisse', name: 'Caisse Pro', v: '96', date: '2026-12-03', maj: 'MAJ-96' };
+    var ME = { app: 'caisse', name: 'Caisse Pro', v: '97', date: '2026-12-03', maj: 'MAJ-97' };
     window.COVO_VERSION = ME;
     var MAN = {};            // copie du manifeste au moment de la mise à jour (sert hors ligne)
     var URL_MAN = '../versions.json';

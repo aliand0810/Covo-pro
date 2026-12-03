@@ -526,7 +526,7 @@
 
 
 <meta charset="utf-8">
-<meta name="covo-version" content="v96 · 2026-12-03">
+<meta name="covo-version" content="v97 · 2026-12-03">
 <style id="covo-boot">body{visibility:hidden!important}html{background:#f4f6fb}html.covo-boot-dark{background:#0b1220}</style>
 <script>
 /* Ouverture sans « page compactée » : rien n'est affiché tant que la page n'a pas tous ses styles
@@ -3306,14 +3306,114 @@ var qrcode=function(){function i(t,r){function a(t,r){g=function(t){for(var r=ne
 </script>
 
 <script>
+/* ⏻ MAJ-97 — Bouton « Fermer » dans la bande du haut de chaque satellite, avec confirmation.
+   Admin Développeur : la fermeture ne sauvegarde JAMAIS automatiquement (avertissement si des modifications ne sont pas envoyées).
+   Autres utilisateurs : s'il reste un envoi Drive en attente, « Sauvegarder et fermer ». */
+(function () {
+    'use strict';
+    if (window._covoSatClose) return; window._covoSatClose = true;
+    var ME = ((location.pathname.match(/\/([a-z]+)\/(?:index\.html)?$/i) || [])[1] || '').toLowerCase();
+    if (!ME || ME === 'app') return;
+    var NAMES = { caisse: 'Caisse Pro', gestion: 'Gestion Pro', appro: 'Approvisionnement Pro', finances: 'Finances Pro', historique: 'Historique Pro', clotures: 'Clôtures Pro', fidelite: 'Fidélité Pro', admin: 'Admin Pro', visites: 'Visites Pro', projets: 'Projets Pro', reception: 'Réception Pro' };
+    var NAME = NAMES[ME] || 'cette application';
+    function $(id) { return document.getElementById(id); }
+    function rd(k) { try { return JSON.parse(localStorage.getItem(k) || 'null'); } catch (e) { return null; } }
+    function user() { try { if (typeof currentUser !== 'undefined' && currentUser) return currentUser; } catch (e) {} return rd('covo_current_user'); }
+    function isDev() { var u = user(); if (u && (u.isMaster || u.id === 'USR-MASTER')) return true; try { return typeof cpIsMasterDev === 'function' && !!cpIsMasterDev(); } catch (e) { return false; } }
+    function connected() { try { return !!_cpConnected; } catch (e) { return false; } }
+    function saving() { try { return !!_cpSaving; } catch (e) { return false; } }
+    function pending() {
+        var p = false;
+        try { if (window._cpMasterDirty > 0) p = true; } catch (e) {}
+        try { if (_cpDirtySince) p = true; } catch (e) {}
+        try { if (window.CovoSync && typeof window.CovoSync.pending === 'function' && window.CovoSync.pending()) p = true; } catch (e) {}
+        var bar = $('cp-master-save-bar'); if (bar && bar.style.display && bar.style.display !== 'none') p = true;
+        return p;
+    }
+    var CSS = '.scl-btn{height:34px;display:inline-flex;align-items:center;gap:6px;padding:0 12px;border-radius:9px;border:1.5px solid #fecaca;background:#fff;color:#dc2626;font-weight:900;font-size:.8rem;cursor:pointer;transition:background .15s,color .15s,box-shadow .15s;flex:none;font-family:inherit;white-space:nowrap}'
+        + '.scl-btn:hover,.scl-btn:focus-visible{background:#dc2626;color:#fff;border-color:#dc2626;box-shadow:0 6px 16px -6px rgba(220,38,38,.6);outline:none}.scl-btn i{font-style:normal;font-size:.95rem;line-height:1}'
+        + '[data-theme=dark] .scl-btn,.dark-mode .scl-btn,body.dark .scl-btn{background:transparent;border-color:rgba(248,113,113,.5);color:#f87171}'
+        + '@media(max-width:640px){.scl-btn .t{display:none}.scl-btn{padding:0 10px}}'
+        + '#scl-ov{position:fixed;inset:0;z-index:2147483200;background:rgba(15,23,42,.55);backdrop-filter:blur(4px);display:flex;align-items:center;justify-content:center;padding:16px;font-family:inherit}'
+        + '#scl-ov .md{width:min(410px,100%);background:var(--bg-card,#fff);color:var(--text-main,#0f172a);border-radius:22px;overflow:hidden;box-shadow:0 30px 80px rgba(0,0,0,.4);animation:sclPop .2s cubic-bezier(.2,1.3,.4,1)}@keyframes sclPop{from{transform:scale(.93);opacity:0}}'
+        + '#scl-ov .mh{padding:22px 20px 14px;text-align:center}#scl-ov .ic{width:62px;height:62px;margin:0 auto 10px;border-radius:50%;background:#fee2e2;color:#dc2626;font-size:28px;display:flex;align-items:center;justify-content:center;box-shadow:0 0 0 8px rgba(254,226,226,.45)}'
+        + '#scl-ov .mh b{font-size:1.1rem;display:block}#scl-ov .mh p{margin:6px 0 0;color:var(--text-muted,#64748b);font-size:.82rem}'
+        + '#scl-ov .inf{margin:0 18px 4px;border-radius:12px;padding:9px 12px;font-size:.78rem;font-weight:700;line-height:1.35}#scl-ov .inf.ok{background:rgba(34,197,94,.1);color:#166534}#scl-ov .inf.w{background:rgba(245,158,11,.13);color:#92400e}#scl-ov .inf.d{background:rgba(124,58,237,.1);color:#5b21b6}'
+        + '#scl-ov .mf{display:grid;grid-template-columns:1fr 1fr;gap:8px;padding:14px 18px 16px}#scl-ov .mf button{height:46px;border-radius:13px;font-weight:900;font-size:.9rem;cursor:pointer;font-family:inherit}'
+        + '#scl-ov .no{border:1.5px solid var(--border-color,#e2e8f0);background:var(--bg-card,#fff);color:inherit}#scl-ov .yes{border:none;background:linear-gradient(135deg,#ef4444,#b91c1c);color:#fff;box-shadow:0 8px 20px -8px rgba(220,38,38,.7)}#scl-ov .yes:disabled{opacity:.6}'
+        + '#scl-ov .kb{text-align:center;font-size:.68rem;color:var(--text-muted,#94a3b8);margin:-6px 0 14px}'
+        + '#scl-done{position:fixed;inset:0;z-index:2147483300;background:#0f172a;color:#fff;display:flex;align-items:center;justify-content:center;flex-direction:column;gap:10px;text-align:center;padding:20px;font-family:inherit}#scl-done button{height:42px;padding:0 18px;border-radius:11px;border:none;font-weight:800;cursor:pointer;font-family:inherit}';
+    function css() { if ($('scl-css')) return; var s = document.createElement('style'); s.id = 'scl-css'; s.textContent = CSS; document.head.appendChild(s); }
+    function esc(s) { return String(s).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); }
+    function host() {
+        var tb = $('cp-topbar'); if (tb) return tb;
+        var h = document.querySelector('header#top .row, header.top .row, header#top, header.top'); return h;
+    }
+    function place() {
+        if ($('scl-btn')) return; var h = host(); if (!h) return; css();
+        var b = document.createElement('button'); b.type = 'button'; b.id = 'scl-btn'; b.className = 'scl-btn'; b.title = 'Fermer ' + NAME;
+        b.setAttribute('aria-label', 'Fermer ' + NAME); b.innerHTML = '<i>⏻</i><span class="t">Fermer</span>';
+        b.addEventListener('click', function (e) { e.preventDefault(); e.stopPropagation(); ask(); });
+        h.appendChild(b);
+    }
+    function ask() {
+        if ($('scl-ov')) return; css();
+        var dev = isDev(), pend = pending(), con = connected(), mode = dev ? (pend ? 'dev' : 'ok') : (pend && con ? 'save' : pend ? 'local' : 'ok');
+        var info = mode === 'dev' ? '<div class="inf d">🛠️ Admin Développeur : aucune sauvegarde automatique à la fermeture.</div><div class="inf w" style="margin-top:6px">⚠️ Des modifications ne sont pas encore envoyées sur Drive. Pour les garder sur Drive, utilisez d’abord le bouton de sauvegarde.</div>'
+            : mode === 'dev0' ? '' : mode === 'save' ? '<div class="inf w">⚠️ Un envoi vers Google Drive est en attente</div>'
+            : mode === 'local' ? '<div class="inf w">💾 Les modifications sont gardées sur cet ordinateur et partiront sur Drive avec COVO Pro.</div>'
+            : '<div class="inf ok">✅ Toutes les données sont sauvegardées</div>';
+        if (dev && !pend) info = '<div class="inf d">🛠️ Admin Développeur : aucune sauvegarde automatique à la fermeture.</div>';
+        var yes = mode === 'save' ? '💾 Sauvegarder et fermer' : mode === 'dev' ? '⏻ Fermer sans sauvegarder' : '⏻ Oui, fermer';
+        var o = document.createElement('div'); o.id = 'scl-ov';
+        o.innerHTML = '<div class="md" role="alertdialog" aria-modal="true" aria-labelledby="scl-t"><div class="mh"><div class="ic">⏻</div><b id="scl-t">Fermer ' + esc(NAME) + ' ?</b><p>La fenêtre se ferme et vous revenez sur COVO Pro.</p></div>'
+            + info + '<div class="mf"><button type="button" class="no">Annuler</button><button type="button" class="yes">' + yes + '</button></div><div class="kb">Entrée = fermer · Échap = annuler</div></div>';
+        document.body.appendChild(o);
+        function close() { document.removeEventListener('keydown', key, true); o.remove(); }
+        function key(e) { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(); } else if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); go(); } }
+        function go() {
+            var y = o.querySelector('.yes'); if (y.disabled) return;
+            if (mode !== 'save') { close(); quit(); return; }
+            y.disabled = true; y.textContent = '💾 Sauvegarde…';
+            try { clearTimeout(window._cpAutoSaveTimer); } catch (e) {}
+            try { _cpDirtySince = 0; } catch (e) {}
+            try { if (typeof cpDriveBackupNow === 'function') cpDriveBackupNow(true, 'fermeture'); } catch (e) {}
+            var t0 = Date.now(), iv = setInterval(function () { if ((!saving() && Date.now() - t0 > 600) || Date.now() - t0 > 12000) { clearInterval(iv); close(); quit(); } }, 250);
+        }
+        o.addEventListener('mousedown', function (e) { if (e.target === o) close(); });
+        o.querySelector('.no').addEventListener('click', close);
+        o.querySelector('.yes').addEventListener('click', go);
+        document.addEventListener('keydown', key, true);
+        setTimeout(function () { o.querySelector('.yes').focus(); }, 30);
+    }
+    function quit() {
+        try { var bc = new BroadcastChannel('covo-presence'); bc.postMessage({ t: 'focus', app: 'app' }); bc.close(); } catch (e) {}
+        try { if (window.opener && !window.opener.closed) window.opener.focus(); } catch (e) {}
+        window._covoClosing = true;
+        try { window.close(); } catch (e) {}
+        setTimeout(function () {              // le navigateur refuse de fermer un onglet ouvert à la main
+            if (window.closed) return; css();
+            var d = document.createElement('div'); d.id = 'scl-done';
+            d.innerHTML = '<div style="font-size:42px">⏻</div><b style="font-size:1.25rem">' + esc(NAME) + ' est fermé</b><span style="opacity:.7;font-size:.85rem">Vous pouvez fermer cet onglet.</span><div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:center;margin-top:6px"><button type="button" data-a="covo" style="background:#22c55e;color:#fff">↩ Revenir à COVO Pro</button><button type="button" data-a="re">🔄 Rouvrir ' + esc(NAME) + '</button></div>';
+            d.addEventListener('click', function (e) { var b = e.target.closest('button'); if (!b) return; if (b.getAttribute('data-a') === 're') location.reload(); else location.href = new URL('../app/', location.href).href; });
+            document.body.appendChild(d);
+        }, 350);
+    }
+    function boot() { place(); var n = 0, iv = setInterval(function () { place(); if (++n > 30) clearInterval(iv); }, 1000); }
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot); else boot();
+    window.covoSatClose = { ask: ask };
+})();
+</script>
+
+<script>
 /* 📦 Version de l'application (ajoutée automatiquement à chaque mise à jour de la suite COVO)
-   • petite mention « v96 » en bas à gauche ; un clic affiche les détails
+   • petite mention « v97 » en bas à gauche ; un clic affiche les détails
    • la version utilisée sur cet appareil est notée (covo_app_versions) pour le rapport de COVO Pro
    • COVO Pro : rapport « 📦 Versions de la suite » (version en ligne de chaque satellite, nouveautés, mises à jour à faire) */
 (function () {
     'use strict';
     if (window.COVO_VERSION) return;
-    var ME = { app: 'reception', name: 'Réception Pro', v: '96', date: '2026-12-03', maj: 'MAJ-96' };
+    var ME = { app: 'reception', name: 'Réception Pro', v: '97', date: '2026-12-03', maj: 'MAJ-97' };
     window.COVO_VERSION = ME;
     var MAN = {};            // copie du manifeste au moment de la mise à jour (sert hors ligne)
     var URL_MAN = '../versions.json';
