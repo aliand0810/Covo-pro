@@ -1067,7 +1067,7 @@ return tinf_uncompress;
 })();
 </script>
 <meta charset="UTF-8">
-<meta name="covo-version" content="v102 · 2026-12-05">
+<meta name="covo-version" content="v103 · 2026-12-05">
 <style id="covo-boot">body{visibility:hidden!important}html{background:#f4f6fb}html.covo-boot-dark{background:#0b1220}</style>
 <script>
 /* Ouverture sans « page compactée » : rien n'est affiché tant que la page n'a pas tous ses styles
@@ -21119,6 +21119,90 @@ var QRCode;!function(){function a(a){this.mode=c.MODE_8BIT_BYTE,this.data=a,this
 </script>
 
 <script>
+/* 📶 MAJ-103 — Gestion Pro › Utilisateurs › onglet 🪪 Badge : enregistrer le code du badge NFC de la personne
+   Lecture : lecteur USB (logiciel COVO Windows), NFC du téléphone (Chrome Android) ou saisie du code. Réservé aux administrateurs. */
+(function () {
+    'use strict';
+    if (window._covoGstNfc) return; window._covoGstNfc = true;
+    function $(id) { return document.getElementById(id); }
+    function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
+    function toast(m, t) { try { if (typeof showScanToast === 'function') showScanToast(m, t); } catch (e) {} }
+    function U() { try { if (typeof users !== 'undefined' && Array.isArray(users)) return users; } catch (e) {} try { return JSON.parse(localStorage.getItem('covo_users') || '[]') || []; } catch (e) { return []; } }
+    function norm(id) { var s = String(id || '').trim(); if (!s) return ''; var h = s.replace(/[\s:\-]/g, '').toUpperCase(); return /^[0-9A-F]+$/.test(h) ? h : s.toUpperCase(); }
+    function pretty(id) { var h = norm(id); return /^[0-9A-F]+$/.test(h) && h.length % 2 === 0 ? h.match(/../g).join(':') : String(id).trim(); }
+    function isAdm() { try { return typeof cpIsAdmin === 'function' ? !!cpIsAdmin() : true; } catch (e) { return false; } }
+    function selId() { var b = document.querySelector('#uxm-list .uxm-it.on'); return b ? b.getAttribute('data-id') : null; }
+    var D = window.covoDesktop, HAS = !!(D && typeof D.onNfc === 'function'), rd = { readers: [] }, waiting = null;
+    if (HAS) {
+        D.onNfc(function (m) { if (m.t === 'state') { rd = m.state || rd; paint(); } else if (m.t === 'uid' && waiting) { var w = waiting; waiting = null; w(m.uid); } });
+        try { D.nfc({}).then(function (s) { rd = s || rd; paint(); }).catch(function () {}); } catch (e) {}
+    }
+    function readerOk() { return HAS && rd && rd.readers && rd.readers.length > 0; }
+    function readerName() { var r = (rd.readers || [])[0] || ''; return /ACR122/i.test(r) ? 'ACR122U' : r.replace(/\s+\d+$/, ''); }
+    var CSS = '#gnf{margin:12px 0 4px;border:1.5px solid rgba(21,101,192,.35);border-radius:14px;padding:12px;background:rgba(21,101,192,.05)}#gnf h4{margin:0 0 8px;font-size:.82rem;color:#1565c0;display:flex;align-items:center;gap:6px}'
+        + '#gnf .cur{font:700 .82rem ui-monospace,Consolas,monospace;margin-bottom:8px}#gnf .cur.no{font-family:inherit;color:var(--text-muted,#64748b);font-weight:600}'
+        + '#gnf .row{display:flex;gap:6px;flex-wrap:wrap}#gnf input{flex:1;min-width:170px;height:40px;border-radius:10px;border:1.5px solid var(--border-color,#cbd5e1);padding:0 10px;font:700 .9rem ui-monospace,Consolas,monospace;background:var(--bg-card,#fff);color:inherit}'
+        + '#gnf button{height:40px;border-radius:10px;border:none;font-weight:800;font-size:.8rem;padding:0 12px;cursor:pointer;font-family:inherit}#gnf .rd{background:#1565c0;color:#fff}#gnf .sv{background:#16a34a;color:#fff}#gnf .rm{background:rgba(239,68,68,.12);color:#dc2626}#gnf .rd.w{background:#f59e0b}'
+        + '#gnf .st{font-size:.72rem;font-weight:700;margin-top:7px;color:var(--text-muted,#64748b)}#gnf .st.ok{color:#16a34a}#gnf .st.ko{color:#dc2626}';
+    function css() { if ($('gnf-css')) return; var s = document.createElement('style'); s.id = 'gnf-css'; s.textContent = CSS; document.head.appendChild(s); }
+    var msg = '', msgC = '';
+    function save(u, code) {
+        var L = U(), i = L.findIndex(function (x) { return x.id === u.id; }); if (i < 0) return false;
+        var n = norm(code);
+        if (n) {
+            var m = localStorage.getItem('covo_master_nfc'); if (m && norm(m) === n) { msg = '❌ Ce badge est celui de l’Admin Développeur'; msgC = 'ko'; return false; }
+            var o = L.filter(function (x) { return x.id !== u.id && x.nfcId && norm(x.nfcId) === n; })[0];
+            if (o && !confirm('Ce badge est déjà lié à « ' + (o.username || o.name) + ' ».\n\nLe déplacer vers « ' + (u.username || u.name) + ' » ?')) return false;
+            L.forEach(function (x) { if (x.id !== u.id && x.nfcId && norm(x.nfcId) === n) delete x.nfcId; });
+            L[i].nfcId = pretty(code);
+        } else delete L[i].nfcId;
+        try { localStorage.setItem('covo_users', JSON.stringify(L)); } catch (e) {}
+        try { if (typeof users !== 'undefined' && users !== L) users = L; } catch (e) {}
+        try { if (typeof cpDriveSaveUsersNow === 'function') cpDriveSaveUsersNow(); else if (typeof cpDriveMarkDirty === 'function') cpDriveMarkDirty(); } catch (e) {}
+        try { if (typeof window._uxmOpen === 'function') window._uxmOpen(u.id, 'badge'); } catch (e) {}
+        return true;
+    }
+    function paint() {
+        var pane = $('uxm-p-badge'); if (!pane) return; var note = pane.querySelector('.uxm-note'); if (!note) return;
+        var id = selId(), u = U().filter(function (x) { return x.id === id; })[0]; if (!u) return;
+        css();
+        // phrase d'origine (« association dans COVO Pro ») remplacée
+        if (!note.getAttribute('data-gnf')) { note.innerHTML = note.innerHTML.replace(/📶[^<]*(<b>[^<]*<\/b>[^<]*)?(?=<br>)/, u.nfcId ? '📶 <b>Badge NFC associé</b> : connexion possible en posant le badge sur le lecteur.' : '📶 Aucun badge NFC : enregistrez-le ci-dessus.'); note.setAttribute('data-gnf', '1'); }
+        var box = $('gnf');
+        if (!box || box.getAttribute('data-u') !== u.id) {
+            if (box) box.remove();
+            box = document.createElement('div'); box.id = 'gnf'; box.setAttribute('data-u', u.id);
+            var adm = isAdm();
+            box.innerHTML = '<h4>📶 Badge NFC</h4><div class="cur"></div>'
+                + (adm ? '<div class="row"><input id="gnf-in" placeholder="Code du badge (ex. 04:A2:3B:C4:5D:6E:80)" autocomplete="off" spellcheck="false"><button type="button" class="rd" data-a="read">📶 Lire le badge</button><button type="button" class="sv" data-a="save">💾 Enregistrer</button>'
+                    + (u.nfcId ? '<button type="button" class="rm" data-a="rm">✕ Retirer</button>' : '') + '</div>' : '<div class="st">🔒 Réservé aux administrateurs</div>')
+                + '<div class="st" id="gnf-st"></div>';
+            note.parentNode.insertBefore(box, note);
+            msg = ''; msgC = ''; waiting = null;
+            box.addEventListener('click', function (e) {
+                var b = e.target.closest('[data-a]'); if (!b) return; var a = b.getAttribute('data-a'), inp = $('gnf-in'), cu = U().filter(function (x) { return x.id === box.getAttribute('data-u'); })[0]; if (!cu) return;
+                if (a === 'save') { var v = (inp.value || '').trim(); if (!v) { msg = '⚠️ Saisissez ou lisez d’abord le code du badge'; msgC = 'ko'; paint(); return; } if (save(cu, v)) toast('✅ Badge NFC enregistré pour ' + (cu.username || cu.name), 'success'); else paint(); return; }
+                if (a === 'rm') { if (!confirm('Retirer le badge NFC de « ' + (cu.username || cu.name) + ' » ?')) return; save(cu, ''); toast('🚫 Badge NFC retiré', 'info'); return; }
+                if (a === 'read') {
+                    if (waiting) { waiting = null; msg = 'Lecture annulée'; msgC = ''; paint(); return; }
+                    var got = function (uid) { var i2 = $('gnf-in'); if (i2) { i2.value = pretty(uid); i2.focus(); } msg = '✅ Badge lu — cliquez sur « Enregistrer »'; msgC = 'ok'; paint(); };
+                    if (readerOk()) { waiting = got; msg = '📶 Posez le badge sur le lecteur ' + readerName() + '…'; msgC = ''; setTimeout(function () { if (waiting === got) { waiting = null; msg = '⏱️ Aucun badge posé'; msgC = 'ko'; paint(); } }, 25000); paint(); return; }
+                    if ('NDEFReader' in window) { try { var r = new NDEFReader(); msg = '📶 Approchez le badge du téléphone…'; paint(); r.scan().then(function () { r.onreading = function (ev) { got(ev.serialNumber || ''); }; }).catch(function (er) { msg = '❌ ' + (er && er.message || 'NFC refusé'); msgC = 'ko'; paint(); }); } catch (x) {} return; }
+                    msg = HAS ? '🔌 Lecteur NFC non détecté — branchez-le, ou saisissez le code' : 'ℹ️ Lecture directe : logiciel COVO Windows avec lecteur USB, ou Chrome Android. Sinon, saisissez le code.'; msgC = 'ko'; paint(); inp.focus();
+                }
+            });
+            var inp0 = $('gnf-in'); if (inp0) inp0.addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); box.querySelector('[data-a=save]').click(); } });
+        }
+        var cur = box.querySelector('.cur'), t = u.nfcId ? '✅ Badge enregistré : ' + pretty(u.nfcId) : 'Aucun badge NFC enregistré';
+        if (cur.textContent !== t) cur.textContent = t; cur.className = 'cur' + (u.nfcId ? '' : ' no');
+        var rb = box.querySelector('[data-a=read]'); if (rb) { rb.textContent = waiting ? '✕ Annuler la lecture' : '📶 Lire le badge'; rb.classList.toggle('w', !!waiting); rb.title = readerOk() ? 'Lecteur ' + readerName() + ' prêt' : ''; }
+        var st = $('gnf-st'), sm = msg || (HAS ? (readerOk() ? '● Lecteur ' + readerName() + ' prêt' : '● Lecteur NFC non détecté') : ''); if (st.textContent !== sm) st.textContent = sm; st.className = 'st' + (msgC ? ' ' + msgC : (readerOk() ? ' ok' : ''));
+    }
+    setInterval(paint, 700);
+})();
+</script>
+
+<script>
 /* ⏻ MAJ-97 — Bouton « Fermer » dans la bande du haut de chaque satellite, avec confirmation.
    Admin Développeur : la fermeture ne sauvegarde JAMAIS automatiquement (avertissement si des modifications ne sont pas envoyées).
    Autres utilisateurs : s'il reste un envoi Drive en attente, « Sauvegarder et fermer ». */
@@ -21235,13 +21319,13 @@ var QRCode;!function(){function a(a){this.mode=c.MODE_8BIT_BYTE,this.data=a,this
 
 <script>
 /* 📦 Version de l'application (ajoutée automatiquement à chaque mise à jour de la suite COVO)
-   • petite mention « v102 » en bas à gauche ; un clic affiche les détails
+   • petite mention « v103 » en bas à gauche ; un clic affiche les détails
    • la version utilisée sur cet appareil est notée (covo_app_versions) pour le rapport de COVO Pro
    • COVO Pro : rapport « 📦 Versions de la suite » (version en ligne de chaque satellite, nouveautés, mises à jour à faire) */
 (function () {
     'use strict';
     if (window.COVO_VERSION) return;
-    var ME = { app: 'gestion', name: 'Gestion Pro', v: '102', date: '2026-12-05', maj: 'MAJ-102' };
+    var ME = { app: 'gestion', name: 'Gestion Pro', v: '103', date: '2026-12-05', maj: 'MAJ-105' };
     window.COVO_VERSION = ME;
     var MAN = {};            // copie du manifeste au moment de la mise à jour (sert hors ligne)
     var URL_MAN = '../versions.json';

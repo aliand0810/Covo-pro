@@ -1067,7 +1067,7 @@ return tinf_uncompress;
 })();
 </script>
 <meta charset="UTF-8">
-<meta name="covo-version" content="v102 · 2026-12-05">
+<meta name="covo-version" content="v103 · 2026-12-05">
 <style id="covo-boot">body{visibility:hidden!important}html{background:#f4f6fb}html.covo-boot-dark{background:#0b1220}</style>
 <script>
 /* Ouverture sans « page compactée » : rien n'est affiché tant que la page n'a pas tous ses styles
@@ -6396,6 +6396,30 @@ function cxResvRefreshUi() {
         return u || {};
     }
     function uname(u) { return u.username || u.name || 'Non identifié'; }
+    /* MAJ-103 : un utilisateur = une seule entrée (identifiant ou nom, quelle que soit l'application) ; « Non identifié » rattaché au caissier du même panier */
+    function nzU(s) { return String(s || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9]+/g, ''); }
+    var _cuU = null, _cuT = 0, _cmA = null, _cmL = -1;
+    function usersU() { if (Date.now() - _cuT > 3000) { _cuT = Date.now(); try { _cuU = JSON.parse(localStorage.getItem('covo_users') || '[]') || []; } catch (e) { _cuU = []; } } return _cuU || []; }
+    function canon0(rec) {
+        var id = rec.cashierId, n = String(rec.cashier || '').trim(), U = usersU();
+        if (String(id) === 'USR-MASTER' || /^admin[\s\-_]*d[eé]veloppeur$/i.test(n)) return { k: 'USR-MASTER', n: 'Admin-Développeur' };
+        if (id != null && id !== '') { var u = U.filter(function (x) { return String(x.id) === String(id); })[0]; if (u) return { k: String(u.id), n: u.username || u.name || n || String(id) }; }
+        if (n && !/^(non identifi|inconnu)/i.test(n)) { var nn = nzU(n), u2 = U.filter(function (x) { return nzU(x.username) === nn || nzU(x.name) === nn; })[0]; if (u2) return { k: String(u2.id), n: u2.username || u2.name }; return { k: 'n:' + nn, n: n }; }
+        if (id != null && id !== '') return { k: String(id), n: String(id) };
+        return { k: '?', n: 'Non identifié' };
+    }
+    function canonU(rec) {
+        var c = canon0(rec); if (c.k !== '?' || !rec.cartId) return c;
+        var A = []; try { A = JSON.parse(localStorage.getItem('covo_cart_audit') || '[]') || []; } catch (e) {}
+        if (!_cmA || _cmL !== A.length) { _cmA = {}; _cmL = A.length; A.forEach(function (r) { if (r && r.cartId && !_cmA[r.cartId]) { var x = canon0(r); if (x.k !== '?') _cmA[r.cartId] = x; } }); }
+        return _cmA[rec.cartId] || c;
+    }
+
+    // dernier utilisateur connu de cette fenêtre : une annulation n'est jamais enregistrée « Non identifié » (déconnexion, fermeture)
+    var lastU = null;
+    function keepU() { var u = null; try { u = currentUser; } catch (e) {} if (!u) { try { u = JSON.parse(localStorage.getItem('covo_current_user') || 'null'); } catch (e) {} } if (u && (u.id || u.username || u.name)) lastU = { id: u.id, username: u.username || u.name, role: u.role, isMaster: u.isMaster }; }
+    keepU(); setInterval(keepU, 2000);
+
     function isAdmin() { var u = user(); return !!(u.role === 'admin' || u.role === 'manager' || u.isMaster || u.id === 'USR-MASTER'); }
     function load() { try { return JSON.parse(localStorage.getItem(KEY) || '[]') || []; } catch (e) { return []; } }
     function store(list) {
@@ -6424,7 +6448,7 @@ function cxResvRefreshUi() {
         var list = load(); rows.forEach(function (r) { list.push(r); }); store(list);
     }
     function ev(type, l, qty, reason, extra) {
-        var u = user();
+        var u = user(); if (!(u.id || u.username || u.name) && lastU) u = lastU;
         return Object.assign({
             id: 'CA' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
             at: new Date().toISOString(), app: APP_LABEL, type: type, reason: reason || '',
@@ -6463,7 +6487,7 @@ function cxResvRefreshUi() {
     function recoverPending() {
         var p = null; try { p = JSON.parse(localStorage.getItem(PENDK) || 'null'); } catch (e) {}
         if (!p || !p.lines) return;
-        var u = p.user || {}, rows = [];
+        var u = p.user || {}, rows = []; if (!(u.id || u.username || u.name)) { var cu = user(); u = (cu.id || cu.username || cu.name) ? cu : (lastU || {}); }
         Object.keys(p.lines).forEach(function (k) { var l = p.lines[k];
             rows.push({ id: 'CA' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), at: p.at || new Date().toISOString(), app: APP_LABEL, type: 'non_valide', reason: 'Application fermée sans valider ni annuler', cashier: uname(u), cashierId: u.id || null, productId: l.id, name: l.name, barcode: String(l.barcode || ''), unitType: l.unitType, qty: l.qty, price: l.price, amount: Math.round(l.qty * l.price * 100) / 100, cartId: p.cartId, cartStart: p.cartStart, cartLines: size(p.lines) }); });
         logEvents(rows);
@@ -6588,8 +6612,9 @@ function cxResvRefreshUi() {
         return load().filter(function (e) {
             var t = new Date(e.at);
             if (r[0] && t < r[0]) return false; if (r[1] && t >= r[1]) return false;
-            if (!adm && String(e.cashierId || e.cashier) !== String(u.id || uname(u)) && e.cashier !== uname(u)) return false;
-            if (F.who && e.cashier !== F.who) return false;
+            var ck = canonU(e).k;
+            if (!adm && ck !== canonU({ cashierId: u.id, cashier: uname(u) }).k) return false;
+            if (F.who && ck !== F.who) return false;
             if (F.type && e.type !== F.type) return false;
             if (F.app && e.app !== F.app) return false;
             if (q && (e.name + ' ' + e.barcode + ' ' + e.cashier).toLowerCase().indexOf(q) === -1) return false;
@@ -6598,20 +6623,20 @@ function cxResvRefreshUi() {
     }
     function csv(rows) {
         var h = ['Date', 'Heure', 'Application', 'Caissier', 'Type', 'Motif', 'Article', 'Code-barres', 'Quantité', 'Prix unitaire', 'Montant', 'Panier'];
-        var L = [h.join(';')].concat(rows.map(function (e) { var d = new Date(e.at); return [d.toLocaleDateString('fr-FR'), d.toLocaleTimeString('fr-FR'), e.app, e.cashier, (TYPES[e.type] || [e.type])[0], e.reason, e.name, e.barcode, String(e.qty).replace('.', ','), String(e.price).replace('.', ','), String(e.amount).replace('.', ','), e.cartId || ''].map(function (v) { return '"' + String(v == null ? '' : v).replace(/"/g, '""') + '"'; }).join(';'); }));
+        var L = [h.join(';')].concat(rows.map(function (e) { var d = new Date(e.at); return [d.toLocaleDateString('fr-FR'), d.toLocaleTimeString('fr-FR'), e.app, canonU(e).n, (TYPES[e.type] || [e.type])[0], e.reason, e.name, e.barcode, String(e.qty).replace('.', ','), String(e.price).replace('.', ','), String(e.amount).replace('.', ','), e.cartId || ''].map(function (v) { return '"' + String(v == null ? '' : v).replace(/"/g, '""') + '"'; }).join(';'); }));
         var a = document.createElement('a'); a.href = URL.createObjectURL(new Blob(['﻿' + L.join('\r\n')], { type: 'text/csv;charset=utf-8' }));
         a.download = 'articles_annules_' + new Date().toISOString().slice(0, 10) + '.csv'; document.body.appendChild(a); a.click(); a.remove();
     }
     function render() {
         var o = $('ca-hist'); if (!o) return;
         var rows = filtered(), all = load(), adm = isAdmin();
-        var who = {}, apps = {}; all.forEach(function (e) { who[e.cashier] = 1; apps[e.app] = 1; });
+        var who = {}, apps = {}; all.forEach(function (e) { var c = canonU(e); who[c.k] = c.n; apps[e.app] = 1; });
         var nArt = 0, amt = 0, carts = {}, nv = {}, top = {}, per = {};
         rows.forEach(function (e) {
             nArt += +e.qty || 0; amt += +e.amount || 0;
             if (e.type === 'vide') carts[e.cartId || e.at] = 1; if (e.type === 'non_valide') nv[e.cartId || e.at] = 1;
             var tk = e.name; top[tk] = top[tk] || { n: 0, a: 0 }; top[tk].n += +e.qty || 0; top[tk].a += +e.amount || 0;
-            per[e.cashier] = per[e.cashier] || { n: 0, a: 0 }; per[e.cashier].n += +e.qty || 0; per[e.cashier].a += +e.amount || 0;
+            var pn = canonU(e).n; per[pn] = per[pn] || { n: 0, a: 0 }; per[pn].n += +e.qty || 0; per[pn].a += +e.amount || 0;
         });
         var topL = Object.keys(top).sort(function (a, b) { return top[b].a - top[a].a; }).slice(0, 5);
         var perL = Object.keys(per).sort(function (a, b) { return per[b].a - per[a].a; });
@@ -6623,7 +6648,7 @@ function cxResvRefreshUi() {
             '<div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:10px">'
             + sel('period', F.period, [['today', "Aujourd'hui"], ['yesterday', 'Hier'], ['week', '7 jours'], ['30', '30 jours'], ['month', 'Ce mois'], ['all', 'Tout'], ['custom', 'Dates…']])
             + (F.period === 'custom' ? '<input type="date" data-f="from" value="' + F.from + '" style="padding:6px;border-radius:8px;border:1px solid var(--border-color,#ccc);background:var(--bg-card,#fff);color:inherit"> → <input type="date" data-f="to" value="' + F.to + '" style="padding:6px;border-radius:8px;border:1px solid var(--border-color,#ccc);background:var(--bg-card,#fff);color:inherit">' : '')
-            + (adm ? sel('who', F.who, [['', 'Tous les caissiers']].concat(Object.keys(who).sort().map(function (w) { return [w, w]; }))) : '')
+            + (adm ? sel('who', F.who, [['', 'Tous les caissiers']].concat(Object.keys(who).sort(function (a, b) { return String(who[a]).localeCompare(String(who[b])); }).map(function (w) { return [w, who[w]]; }))) : '')
             + sel('type', F.type, [['', 'Tous les types'], ['retire', 'Articles retirés'], ['qte', 'Quantités diminuées'], ['vide', 'Paniers annulés'], ['non_valide', 'Non validés']])
             + sel('app', F.app, [['', 'Caisse + COVO']].concat(Object.keys(apps).sort().map(function (w) { return [w, w]; })))
             + '<input type="search" data-f="q" value="' + esc(F.q) + '" placeholder="🔎 Article, code-barres…" style="flex:1;min-width:150px;padding:7px;border-radius:8px;border:1px solid var(--border-color,#ccc);background:var(--bg-card,#fff);color:inherit">'
@@ -6638,7 +6663,7 @@ function cxResvRefreshUi() {
                 + '<div style="padding:10px 12px;border-radius:12px;background:var(--bg-card-2,rgba(0,0,0,.04))"><div style="font-weight:800;font-size:.82rem;margin-bottom:6px">👤 Par caissier</div>' + perL.map(function (k) { return '<div style="font-size:.8rem;padding:2px 0"><div style="display:flex;justify-content:space-between"><span>' + esc(k) + '</span><b>' + eur(per[k].a) + ' <span style="opacity:.6;font-weight:400">(' + (Math.round(per[k].n * 1000) / 1000) + ' art.)</span></b></div><div style="height:5px;border-radius:3px;background:rgba(220,38,38,.12);margin-top:2px"><div style="height:5px;border-radius:3px;background:#dc2626;width:' + Math.max(3, per[k].a / maxA * 100) + '%"></div></div></div>'; }).join('') + '</div></div>' : '')
             + '<div style="overflow:auto;border-radius:10px;border:1px solid var(--border-color,rgba(0,0,0,.1))"><table style="width:100%;border-collapse:collapse;font-size:.8rem;min-width:760px"><thead><tr style="background:var(--bg-card-2,rgba(0,0,0,.05));text-align:left">'
             + ['Date / heure', 'Appli', 'Caissier', 'Type', 'Article', 'Code-barres', 'Qté', 'P.U.', 'Montant'].map(function (h) { return '<th style="padding:8px">' + h + '</th>'; }).join('') + '</tr></thead><tbody>'
-            + (rows.length ? rows.slice(0, 500).map(function (e) { var d = new Date(e.at), t = TYPES[e.type] || [e.type, '#888']; return '<tr style="border-top:1px solid var(--border-color,rgba(0,0,0,.07))" title="' + esc(e.reason) + (e.cartId ? ' · panier ' + esc(e.cartId) : '') + '"><td style="padding:7px 8px;white-space:nowrap">' + d.toLocaleDateString('fr-FR') + ' <b>' + d.toLocaleTimeString('fr-FR') + '</b></td><td style="padding:7px 8px">' + esc(e.app) + '</td><td style="padding:7px 8px">' + esc(e.cashier) + '</td><td style="padding:7px 8px"><span style="display:inline-block;padding:2px 8px;border-radius:999px;background:' + t[1] + '22;color:' + t[1] + ';font-weight:800;white-space:nowrap">' + t[0] + '</span><div style="font-size:.68rem;opacity:.7">' + esc(e.reason) + '</div></td><td style="padding:7px 8px;font-weight:700">' + esc(e.name) + '</td><td style="padding:7px 8px;font-family:monospace">' + esc(e.barcode || '—') + '</td><td style="padding:7px 8px">' + e.qty + (e.unitType === 'kg' ? ' kg' : '') + '</td><td style="padding:7px 8px;white-space:nowrap">' + eur(e.price) + '</td><td style="padding:7px 8px;font-weight:800;white-space:nowrap">' + eur(e.amount) + '</td></tr>'; }).join('')
+            + (rows.length ? rows.slice(0, 500).map(function (e) { var d = new Date(e.at), t = TYPES[e.type] || [e.type, '#888']; return '<tr style="border-top:1px solid var(--border-color,rgba(0,0,0,.07))" title="' + esc(e.reason) + (e.cartId ? ' · panier ' + esc(e.cartId) : '') + '"><td style="padding:7px 8px;white-space:nowrap">' + d.toLocaleDateString('fr-FR') + ' <b>' + d.toLocaleTimeString('fr-FR') + '</b></td><td style="padding:7px 8px">' + esc(e.app) + '</td><td style="padding:7px 8px">' + esc(canonU(e).n) + '</td><td style="padding:7px 8px"><span style="display:inline-block;padding:2px 8px;border-radius:999px;background:' + t[1] + '22;color:' + t[1] + ';font-weight:800;white-space:nowrap">' + t[0] + '</span><div style="font-size:.68rem;opacity:.7">' + esc(e.reason) + '</div></td><td style="padding:7px 8px;font-weight:700">' + esc(e.name) + '</td><td style="padding:7px 8px;font-family:monospace">' + esc(e.barcode || '—') + '</td><td style="padding:7px 8px">' + e.qty + (e.unitType === 'kg' ? ' kg' : '') + '</td><td style="padding:7px 8px;white-space:nowrap">' + eur(e.price) + '</td><td style="padding:7px 8px;font-weight:800;white-space:nowrap">' + eur(e.amount) + '</td></tr>'; }).join('')
                 : '<tr><td colspan="9" style="padding:24px;text-align:center;opacity:.7">Aucun article annulé ou non validé sur cette période.</td></tr>')
             + '</tbody></table></div>' + (rows.length > 500 ? '<div style="font-size:.75rem;opacity:.7;margin-top:6px">500 premières lignes affichées — export CSV pour tout voir.</div>' : '')
             + '<div style="display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-top:12px;padding:10px 12px;border-radius:12px;background:var(--bg-card-2,rgba(0,0,0,.04));font-size:.82rem"><b>⏰ Rappel « panier oublié »</b> après '
@@ -9142,18 +9167,36 @@ body.dark-mode .cxui-kpi.main .v { color:#34d399; }
     function me() { var u = null; try { u = typeof window._covoCurrentUser === 'function' ? window._covoCurrentUser() : null; } catch (e) {} if (!u) { try { u = currentUser; } catch (e) {} } if (!u) u = J('covo_current_user', null); return u || {}; }
     function uname(u) { return u.username || u.name || ''; }
     function mine(rec, u) {   // la ligne appartient-elle à l'utilisateur connecté ?
-        var id = rec.cashierId, n = rec.cashier;
-        if (id != null && u.id != null) return String(id) === String(u.id);
-        return !!n && n === uname(u);
+        if (!u || (u.id == null && !uname(u))) return false;
+        return canonU(rec).k === canonU({ cashierId: u.id, cashier: uname(u) }).k;
     }
     // Admin-Développeur : consultation de TOUS les utilisateurs + gestion (suppression définitive) du journal
     function isM(u) { u = u || me(); return !!(u.isMaster || u.id === 'USR-MASTER'); }
-    function rkey(rec) { return String(rec.cashierId != null && rec.cashierId !== '' ? rec.cashierId : (rec.cashier || '?')); }
-    function rname(rec) { return rec.cashier || (rec.cashierId === 'USR-MASTER' ? 'Admin-Développeur' : rec.cashierId) || 'Inconnu'; }
+
+    /* MAJ-103 : un utilisateur = une seule entrée (identifiant ou nom, quelle que soit l'application) ; « Non identifié » rattaché au caissier du même panier */
+    function nzU(s) { return String(s || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9]+/g, ''); }
+    var _cuU = null, _cuT = 0, _cmA = null, _cmL = -1;
+    function usersU() { if (Date.now() - _cuT > 3000) { _cuT = Date.now(); try { _cuU = JSON.parse(localStorage.getItem('covo_users') || '[]') || []; } catch (e) { _cuU = []; } } return _cuU || []; }
+    function canon0(rec) {
+        var id = rec.cashierId, n = String(rec.cashier || '').trim(), U = usersU();
+        if (String(id) === 'USR-MASTER' || /^admin[\s\-_]*d[eé]veloppeur$/i.test(n)) return { k: 'USR-MASTER', n: 'Admin-Développeur' };
+        if (id != null && id !== '') { var u = U.filter(function (x) { return String(x.id) === String(id); })[0]; if (u) return { k: String(u.id), n: u.username || u.name || n || String(id) }; }
+        if (n && !/^(non identifi|inconnu)/i.test(n)) { var nn = nzU(n), u2 = U.filter(function (x) { return nzU(x.username) === nn || nzU(x.name) === nn; })[0]; if (u2) return { k: String(u2.id), n: u2.username || u2.name }; return { k: 'n:' + nn, n: n }; }
+        if (id != null && id !== '') return { k: String(id), n: String(id) };
+        return { k: '?', n: 'Non identifié' };
+    }
+    function canonU(rec) {
+        var c = canon0(rec); if (c.k !== '?' || !rec.cartId) return c;
+        var A = []; try { A = JSON.parse(localStorage.getItem('covo_cart_audit') || '[]') || []; } catch (e) {}
+        if (!_cmA || _cmL !== A.length) { _cmA = {}; _cmL = A.length; A.forEach(function (r) { if (r && r.cartId && !_cmA[r.cartId]) { var x = canon0(r); if (x.k !== '?') _cmA[r.cartId] = x; } }); }
+        return _cmA[rec.cartId] || c;
+    }
+    function rkey(rec) { return canonU(rec).k; }
+    function rname(rec) { return canonU(rec).n; }
     function pick(rec, u) {   // portée : utilisateur connecté, ou choix de l'Admin-Développeur
         if (!isM(u)) return mine(rec, u);
         if (V.who === 'me') return mine(rec, u);
-        if (V.who) return rkey(rec) === V.who || (rec.cashier && rec.cashier === V.who);
+        if (V.who) return rkey(rec) === V.who;
         return true;
     }
     function people() {
@@ -13672,13 +13715,13 @@ body.dark-mode .cxui-kpi.main .v { color:#34d399; }
 
 <script>
 /* 📦 Version de l'application (ajoutée automatiquement à chaque mise à jour de la suite COVO)
-   • petite mention « v102 » en bas à gauche ; un clic affiche les détails
+   • petite mention « v103 » en bas à gauche ; un clic affiche les détails
    • la version utilisée sur cet appareil est notée (covo_app_versions) pour le rapport de COVO Pro
    • COVO Pro : rapport « 📦 Versions de la suite » (version en ligne de chaque satellite, nouveautés, mises à jour à faire) */
 (function () {
     'use strict';
     if (window.COVO_VERSION) return;
-    var ME = { app: 'caisse', name: 'Caisse Pro', v: '102', date: '2026-12-05', maj: 'MAJ-102' };
+    var ME = { app: 'caisse', name: 'Caisse Pro', v: '103', date: '2026-12-05', maj: 'MAJ-105' };
     window.COVO_VERSION = ME;
     var MAN = {};            // copie du manifeste au moment de la mise à jour (sert hors ligne)
     var URL_MAN = '../versions.json';
