@@ -1,7 +1,7 @@
 /* COVO — service worker de l'appli « historique » : ouverture instantanée, même sur réseau lent ou hors ligne.
    • la page : réseau d'abord ; si le réseau met plus de 2,5 s, la copie en cache s'affiche et la version fraîche est rangée pour la prochaine fois
    • rien d'autre n'est mis en cache : ni Google Drive, ni Firebase, ni données (elles restent dans le navigateur, côté appli) */
-const VER = '22b4ea5e40', CACHE = 'covo-sat-historique-' + VER;
+const VER = 'a0b086d617', CACHE = 'covo-sat-historique-' + VER;
 self.addEventListener('install', e => { e.waitUntil(caches.open(CACHE).then(c => c.add(new Request('./', { cache: 'reload' }))).catch(() => {}).then(() => self.skipWaiting())); });
 self.addEventListener('activate', e => { e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k.startsWith('covo-sat-historique-') && k !== CACHE).map(k => caches.delete(k)))).then(() => self.clients.claim())); });
 self.addEventListener('fetch', e => {

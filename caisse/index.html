@@ -309,6 +309,7 @@
     }
     function onScanAdd(id, before) {
         var now = Date.now(), after = qty(id);
+        try { window.dispatchEvent(new CustomEvent('covo-scan-add', { detail: { id: id, before: before, after: after, added: after > before } })); } catch (e) {}   // MAJ-102 : fiche plein écran
         if (after <= before) return;                                // non ajouté (fenêtre de poids, rupture…) : rien à contrôler
         var c = cfg(), dbl = last && String(last.id) === String(id) && now - last.t < c.sec * 1000;
         last = { id: id, t: now };
@@ -316,6 +317,7 @@
         var p = find(id); if (p && p.unitType === 'kg') return;
         last = null;                                                // le 3ᵉ scan ne redemande pas aussitôt
         if (c.mode === 'log') { note(p, id, after); toast('🔁 « ' + (p ? p.name : '') + ' » scanné 2 fois — noté pour contrôle', 'info'); }
+        else if (window.covoScanFiche) { note(p, id, after); }      // MAJ-102 : la fiche plein écran affiche ×2 (pas de confirmation qui bloque le scan) — le double scan reste noté
         else ask(p, id, after);
     }
     var depth = 0;
@@ -1065,7 +1067,7 @@ return tinf_uncompress;
 })();
 </script>
 <meta charset="UTF-8">
-<meta name="covo-version" content="v101 · 2026-12-05">
+<meta name="covo-version" content="v102 · 2026-12-05">
 <style id="covo-boot">body{visibility:hidden!important}html{background:#f4f6fb}html.covo-boot-dark{background:#0b1220}</style>
 <script>
 /* Ouverture sans « page compactée » : rien n'est affiché tant que la page n'a pas tous ses styles
@@ -13481,6 +13483,79 @@ body.dark-mode .cxui-kpi.main .v { color:#34d399; }
 </script>
 
 <script>
+/* 📷 MAJ-102 — Caisse Pro : article scanné affiché en grand au centre de l'écran (photo, nom, prix, n° de scan)
+   + ajouté au panier. Même article rescanné : ×2, ×3… sur la même fiche. Autre article : bascule aussitôt.
+   Disparaît après 2,5 s (clic / Échap pour fermer avant). Hors stock (contrôle actif) : fiche rouge, non ajouté. */
+(function () {
+    'use strict';
+    if (window._covoScanFicheMod) return; window._covoScanFicheMod = true;
+    if (!document.getElementById('cx-products-grid') && typeof window.cxAddToCart !== 'function') return;
+    function $(id) { return document.getElementById(id); }
+    function P() { try { return products; } catch (e) { return []; } }
+    function C() { try { return cart; } catch (e) { return []; } }
+    function find(id) { return P().filter(function (x) { return String(x.id) === String(id); })[0] || null; }
+    function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
+    function eur(n) { return (Math.round((+n || 0) * 100) / 100).toLocaleString('fr-FR', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' €'; }
+    function qty(id) { return C().reduce(function (s, l) { return String(l.id) === String(id) && !l._resv ? s + (+l.quantity || 0) : s; }, 0); }
+    function lineTot(id) { return C().reduce(function (s, l) { return String(l.id) === String(id) && !l._resv ? s + (+l.price || 0) * (+l.quantity || 0) : s; }, 0); }
+    function noStock() { return !!(window.covoNoStockCheck && window.covoNoStockCheck()); }
+    var COL = ['#fde68a', '#fecaca', '#bfdbfe', '#bbf7d0', '#ddd6fe', '#fbcfe8', '#fed7aa', '#a5f3fc'];
+    var CSS = '#csf{position:fixed;inset:0;z-index:2147481000;background:rgba(15,23,42,.55);backdrop-filter:blur(5px);display:none;align-items:center;justify-content:center;padding:16px;cursor:pointer}#csf.on{display:flex}'
+        + '#csf .cd{width:min(460px,92vw);background:var(--bg-card,#fff);color:var(--text-main,#0f172a);border-radius:28px;overflow:hidden;box-shadow:0 40px 90px rgba(0,0,0,.5);text-align:center;position:relative}'
+        + '#csf .cd.pop{animation:csfPop .28s cubic-bezier(.2,1.35,.4,1)}@keyframes csfPop{from{transform:scale(.88);opacity:.2}}#csf .cd.ko{outline:4px solid #dc2626}'
+        + '#csf .im{height:min(260px,34vh);display:flex;align-items:center;justify-content:center;position:relative;overflow:hidden}#csf .im img{width:100%;height:100%;object-fit:contain;background:#fff}#csf .im .ini{font-size:min(120px,16vh);font-weight:950;color:rgba(15,23,42,.55)}'
+        + '#csf .bg{position:absolute;top:14px;right:14px;background:#16a34a;color:#fff;font-weight:950;font-size:1.45rem;border-radius:999px;padding:6px 16px;box-shadow:0 8px 20px -6px rgba(22,163,74,.8)}#csf .bg.bump{animation:csfB .35s ease}@keyframes csfB{40%{transform:scale(1.35)}}'
+        + '#csf .nu{position:absolute;top:14px;left:14px;background:rgba(15,23,42,.75);color:#fff;font:700 .74rem ui-monospace,Consolas,monospace;border-radius:8px;padding:4px 8px}'
+        + '#csf .kt{position:absolute;left:0;right:0;top:0;padding:8px;background:#dc2626;color:#fff;font-weight:900;font-size:.9rem;z-index:1}'
+        + '#csf .pb{height:5px;background:#e2e8f0}#csf .pb i{display:block;height:100%;background:#16a34a;width:100%}#csf .cd.ko .pb i{background:#dc2626}'
+        + '#csf .bd{padding:16px 20px 18px}#csf h2{margin:0;font-size:1.5rem;line-height:1.2}#csf .pr{font-size:1.9rem;font-weight:950;color:#047857;margin:4px 0}'
+        + '#csf .if{display:flex;justify-content:center;gap:8px;flex-wrap:wrap;margin-top:6px}#csf .if span{font-size:.8rem;font-weight:800;border-radius:999px;padding:5px 11px;background:rgba(100,116,139,.12)}#csf .if span.g{background:#dcfce7;color:#166534}#csf .if span.o{background:#fef3c7;color:#92400e}'
+        + '#cx-cart-lines .cx-cart-line.csf-hl{background:#dcfce7!important;transition:background .5s}';
+    function css() { if ($('csf-css')) return; var s = document.createElement('style'); s.id = 'csf-css'; s.textContent = CSS; document.head.appendChild(s); }
+    var ov = null, cur = null, hideT = 0, raf = 0, t0 = 0, DUR = 2500;
+    function box() { if (ov) return ov; css(); ov = document.createElement('div'); ov.id = 'csf'; ov.innerHTML = '<div class="cd"></div>'; document.body.appendChild(ov);
+        ov.addEventListener('mousedown', function (e) { e.preventDefault(); hide(); }); return ov; }
+    function hide() { if (ov) ov.classList.remove('on'); cur = null; clearTimeout(hideT); cancelAnimationFrame(raf); }
+    function timer() { clearTimeout(hideT); cancelAnimationFrame(raf); t0 = performance.now();
+        (function f() { var k = Math.max(0, 1 - (performance.now() - t0) / DUR), i = ov && ov.querySelector('.pb i'); if (i) i.style.width = (k * 100) + '%'; if (k > 0) raf = requestAnimationFrame(f); })();
+        hideT = setTimeout(hide, DUR); }
+    function photo(p) {
+        var img = p.img || p.image || p.photo; if (img && !/placehold/i.test(img)) return '<img src="' + esc(img) + '" alt="">';
+        var c = COL[Math.abs(String(p.id).split('').reduce(function (a, ch) { return a * 31 + ch.charCodeAt(0) | 0; }, 7)) % COL.length];
+        return '<span class="ini" data-bg="' + c + '">' + esc((p.name || '?').trim().charAt(0).toUpperCase()) + '</span>';
+    }
+    function show(p, ko) {
+        var o = box(), cd = o.querySelector('.cd'), same = !ko && cur && String(cur.id) === String(p.id) && o.classList.contains('on') && !cd.classList.contains('ko');
+        var q = qty(p.id), kg = p.unitType === 'kg', code = window._covoScanCode || p.barcode || '';
+        var qTxt = kg ? q.toFixed(3).replace('.', ',') + ' kg' : '×' + q;
+        if (!same) {
+            cd.className = 'cd' + (ko ? ' ko' : '');
+            cd.innerHTML = (ko ? '<div class="kt">⛔ Hors stock — non ajouté</div>' : '')
+                + '<div class="im">' + photo(p) + '<span class="nu">#' + esc(code) + '</span>' + (ko ? '' : '<span class="bg">' + qTxt + '</span>') + '</div><div class="pb"><i></i></div>'
+                + '<div class="bd"><h2>' + esc(p.name) + '</h2><div class="pr">' + eur(kg ? p.pricePerKg : p.price) + (kg ? '<small style="font-size:.9rem">/kg</small>' : '') + '</div><div class="if"></div></div>';
+            var ini = cd.querySelector('.ini'); if (ini) cd.querySelector('.im').style.background = ini.getAttribute('data-bg'); else cd.querySelector('.im').style.background = '#fff';
+            void cd.offsetWidth; cd.classList.add('pop');
+        } else { var b = cd.querySelector('.bg'); if (b) { b.textContent = qTxt; b.classList.remove('bump'); void b.offsetWidth; b.classList.add('bump'); } }
+        var st = +p.stock || 0;
+        cd.querySelector('.if').innerHTML = ko
+            ? '<span class="o">Stock : ' + (kg ? st.toFixed(3) : st) + '</span><span class="o">🔒 Contrôle du stock actif</span>'
+            : '<span class="g">+1 ajouté</span><span>' + (q > 1 && !kg ? q + ' dans le panier · ' + eur(lineTot(p.id)) : 'Ajouté au panier') + '</span>' + (p.freeStock ? '<span>♾️ Stock libre</span>' : '<span>Stock : ' + (kg ? Math.max(0, st - q).toFixed(3) : (st - q)) + '</span>');
+        cur = p; o.classList.add('on'); timer();
+        if (!ko) setTimeout(function () { var L = C(); document.querySelectorAll('#cx-cart-lines .cx-cart-line[data-idx]').forEach(function (el) { var l = L[+el.getAttribute('data-idx')]; if (l && String(l.id) === String(p.id)) { el.classList.add('csf-hl'); setTimeout(function () { el.classList.remove('csf-hl'); }, 900); } }); }, 60);
+    }
+    window.addEventListener('covo-scan-add', function (e) {
+        var d = e.detail || {}, p = find(d.id); if (!p) return;
+        if (d.added) { if ($('oos-ov')) return; show(p, false); return; }
+        if (p.unitType === 'kg') return;                                           // fenêtre de pesée : pas de fiche
+        var lacks = !noStock() && !p.freeStock && (+p.stock || 0) <= qty(p.id);
+        if (lacks) { var nb = document.querySelector('#oos-ov .no'); if (nb) nb.click(); show(p, true); }
+    });
+    document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && ov && ov.classList.contains('on')) { hide(); } }, true);
+    window.covoScanFiche = { show: show, hide: hide };
+})();
+</script>
+
+<script>
 /* ⏻ MAJ-97 — Bouton « Fermer » dans la bande du haut de chaque satellite, avec confirmation.
    Admin Développeur : la fermeture ne sauvegarde JAMAIS automatiquement (avertissement si des modifications ne sont pas envoyées).
    Autres utilisateurs : s'il reste un envoi Drive en attente, « Sauvegarder et fermer ». */
@@ -13597,13 +13672,13 @@ body.dark-mode .cxui-kpi.main .v { color:#34d399; }
 
 <script>
 /* 📦 Version de l'application (ajoutée automatiquement à chaque mise à jour de la suite COVO)
-   • petite mention « v101 » en bas à gauche ; un clic affiche les détails
+   • petite mention « v102 » en bas à gauche ; un clic affiche les détails
    • la version utilisée sur cet appareil est notée (covo_app_versions) pour le rapport de COVO Pro
    • COVO Pro : rapport « 📦 Versions de la suite » (version en ligne de chaque satellite, nouveautés, mises à jour à faire) */
 (function () {
     'use strict';
     if (window.COVO_VERSION) return;
-    var ME = { app: 'caisse', name: 'Caisse Pro', v: '101', date: '2026-12-05', maj: 'MAJ-101' };
+    var ME = { app: 'caisse', name: 'Caisse Pro', v: '102', date: '2026-12-05', maj: 'MAJ-102' };
     window.COVO_VERSION = ME;
     var MAN = {};            // copie du manifeste au moment de la mise à jour (sert hors ligne)
     var URL_MAN = '../versions.json';
