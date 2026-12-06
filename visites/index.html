@@ -528,7 +528,7 @@
 
 
 <meta charset="UTF-8">
-<meta name="covo-version" content="v102 · 2026-12-05">
+<meta name="covo-version" content="v106 · 2026-12-06">
 <style id="covo-boot">body{visibility:hidden!important}html{background:#f4f6fb}html.covo-boot-dark{background:#0b1220}</style>
 <script>
 /* Ouverture sans « page compactée » : rien n'est affiché tant que la page n'a pas tous ses styles
@@ -5367,6 +5367,157 @@ window._vp = { S: S, load: load, openDetail: openDetail, openTour: openTour };
 </script>
 
 <script>
+/* 🛡️ MAJ-106 — Sécurité des sauvegardes Google Drive (toutes les applications COVO)
+   1. Garde anti-écrasement élargie : une sauvegarde qui ferait DISPARAÎTRE des clients, dettes, paiements, devis,
+      inventaires, échéances ou charges (pas seulement ventes / produits / achats) est bloquée, comme avant pour les ventes.
+   2. Historique protégé (COVO Pro) : la dernière sauvegarde de chaque jour est gardée 90 jours et celle de chaque mois
+      1 an — le nettoyage automatique ne les met jamais à la corbeille. Au moins 30 sauvegardes récentes sont toujours gardées.
+   3. Les satellites sauvegardent aussi Projets Pro (covo_projets) : plus de sauvegarde « incomplète ».
+   4. Admin Développeur : bandeau visible quand la sauvegarde automatique est en pause avec des modifications non envoyées.
+   5. Journal de contrôle (covo_backup_diag) : dernière réussite, dernier blocage et sa raison, pour le panneau d'administration. */
+(function () {
+    'use strict';
+    if (window._covoBackupGuard) return; window._covoBackupGuard = true;
+    var DK = 'covo_backup_diag', APP = ((location.pathname.match(/\/([a-z]+)\/(?:index\.html)?$/i) || [])[1] || 'app').toLowerCase();
+    function rd(k, d) { try { var v = JSON.parse(localStorage.getItem(k)); return v == null ? d : v; } catch (e) { return d; } }
+    function diag(patch) { var d = rd(DK, {}) || {}; Object.keys(patch).forEach(function (k) { d[k] = patch[k]; }); try { localStorage.setItem(DK, JSON.stringify(d)); } catch (e) {} }
+    function $(id) { return document.getElementById(id); }
+    function hm(iso) { try { var d = new Date(iso), t = new Date(); return (d.toDateString() === t.toDateString() ? '' : d.toLocaleDateString('fr-FR', { day: '2-digit', month: '2-digit' }) + ' ') + d.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' }); } catch (e) { return ''; } }
+
+    /* ── 1. garde élargie ── */
+    var lastDrops = [];
+    var EXTRA = [['nCli', 'Clients fidélité'], ['nDet', 'Dettes'], ['nPay', 'Paiements'], ['nDev', 'Devis'], ['nInv', 'Inventaires'], ['nEch', 'Échéances'], ['nChg', 'Charges fixes']];
+    function hookGuard() {
+        var CS = window.CovoSync; if (!CS || typeof CS.guard !== 'function' || CS.guard._bg) return;
+        var o = CS.guard;
+        var g = function (newP, remoteProps, remoteName) {
+            var r = o.apply(this, arguments) || { block: false, drops: [] };
+            try {
+                if (remoteProps && remoteProps.nProducts !== undefined) {
+                    var extra = [];
+                    EXTRA.forEach(function (d) { if (remoteProps[d[0]] === undefined || newP[d[0]] === undefined) return; var a = parseInt(remoteProps[d[0]], 10) || 0, b = parseInt(newP[d[0]], 10) || 0; if (b < a) extra.push({ key: d[0], label: d[1], from: a, to: b, diff: a - b }); });
+                    if (extra.length) {
+                        var mine = (remoteProps.dev && CS.deviceId && remoteProps.dev === CS.deviceId()) || (!!remoteName && remoteName === localStorage.getItem('gdrive_last_file'));
+                        var small = extra.every(function (d) { return d.diff <= Math.max(5, Math.ceil(d.from * 0.02)); });
+                        r = { block: !!(r.block || !(mine && small)), drops: (r.drops || []).concat(extra), mine: !!mine };
+                    }
+                }
+                if (r.block) lastDrops = r.drops || [];
+                if (r.block) diag({ blockAt: new Date().toISOString(), blockApp: APP, blockWhy: (r.drops || []).map(function (d) { return d.label + ' ' + d.from + ' → ' + d.to; }).join(', '), blockFile: remoteName || '' });
+            } catch (e) {}
+            return r;
+        };
+        g._bg = true; CS.guard = g;
+        // réussite : mémorisée pour le contrôle
+        var rs = CS.recordSaved; if (typeof rs === 'function' && !rs._bg) { var w = function (fileName) { var x = rs.apply(this, arguments); diag({ okAt: new Date().toISOString(), okApp: APP, okFile: fileName, blockAt: null, blockWhy: '' }); return x; }; w._bg = true; CS.recordSaved = w; }
+    }
+
+    /* ── 2. historique protégé (rotation Drive de COVO Pro) ── */
+    var DAYS_DAILY = 90, DAYS_MONTHLY = 366, MIN_KEEP = 30;
+    function protect(files) {
+        var seenDay = {}, seenMonth = {}, now = Date.now(), n = 0;
+        (files || []).forEach(function (f) {
+            var t = new Date(f.modifiedTime || 0), day = t.getFullYear() + '-' + (t.getMonth() + 1) + '-' + t.getDate(), mon = t.getFullYear() + '-' + (t.getMonth() + 1), age = (now - t.getTime()) / 864e5;
+            var keep = false;
+            if (!seenDay[day]) { seenDay[day] = 1; if (age <= DAYS_DAILY) keep = true; }
+            if (!seenMonth[mon]) { seenMonth[mon] = 1; if (age <= DAYS_MONTHLY) keep = true; }
+            if (keep) { f._protected = true; if (f._old) { f._old = false; n++; } }
+        });
+        return n;
+    }
+    function hookRotation() {
+        var R = window._gdBackupRotation; if (!R || R._bg) return;
+        if (typeof R._listOldFiles === 'function') { var lo = R._listOldFiles; R._listOldFiles = async function () { var files = await lo.apply(this, arguments); try { files && files.sort(function (a, b) { return String(b.modifiedTime).localeCompare(String(a.modifiedTime)); }); var n = protect(files); diag({ protectAt: new Date().toISOString(), protectN: n }); } catch (e) {} return files; }; }
+        if (typeof R._minKeep === 'function') { var mk = R._minKeep; R._minKeep = function () { return Math.max(MIN_KEEP, mk.apply(this, arguments) || 0); }; }
+        R._bg = true;
+    }
+
+    /* ── 3. satellites : sauvegarde complète (Projets Pro inclus) ── */
+    function hookPayload() {
+        var o = window._cpBuildFullBackupPayload; if (typeof o !== 'function' || o._bg) return;
+        var w = function () { var p = o.apply(this, arguments); try { if (p && p.covo_projets === undefined) p.covo_projets = JSON.parse(localStorage.getItem('covo_projets') || 'null'); } catch (e) {} return p; };
+        w._bg = true; window._cpBuildFullBackupPayload = w; try { _cpBuildFullBackupPayload = w; } catch (e) {}
+    }
+
+    /* ── 4. Admin Développeur : pause visible ── */
+    var CSS = '#bkg-bar{position:fixed;left:50%;top:10px;transform:translateX(-50%);z-index:2147480000;display:flex;align-items:center;gap:10px;flex-wrap:wrap;justify-content:center;max-width:calc(100vw - 24px);padding:9px 12px 9px 14px;border-radius:14px;background:#7c2d12;color:#fff;font:700 .8rem/1.3 system-ui,"Segoe UI",sans-serif;box-shadow:0 14px 40px rgba(0,0,0,.4)}'
+        + '#bkg-bar button{border:none;border-radius:9px;padding:7px 11px;font:800 .76rem system-ui,"Segoe UI",sans-serif;cursor:pointer}#bkg-bar .s{background:#fff;color:#7c2d12}#bkg-bar .a{background:rgba(255,255,255,.18);color:#fff}#bkg-bar .x{background:transparent;color:#fed7aa;padding:4px 6px}';
+    var hideUntil = 0;
+    function saveNow() {
+        try { if (typeof window.gdriveSaveNow === 'function') return window.gdriveSaveNow(); } catch (e) {}
+        try { if (typeof window.cpDriveBackupNow === 'function') return window.cpDriveBackupNow(false, 'manuel'); } catch (e) {}
+        try { if (typeof window.cpMasterManualSave === 'function') return window.cpMasterManualSave(); } catch (e) {}
+    }
+    function bar() {
+        var CS = window.CovoSync, show = false, since = null;
+        try { show = !!(CS && CS.isDevUser && CS.isDevUser() && !CS.devAutoOn() && CS.pending()); since = CS && CS.pending && CS.pending(); } catch (e) {}
+        if (Date.now() < hideUntil) show = false;
+        var b = $('bkg-bar');
+        if (!show) { if (b) b.remove(); return; }
+        if (!$('bkg-css')) { var s = document.createElement('style'); s.id = 'bkg-css'; s.textContent = CSS; document.head.appendChild(s); }
+        if (!b) {
+            b = document.createElement('div'); b.id = 'bkg-bar'; b.setAttribute('role', 'status');
+            b.innerHTML = '<span class="t"></span><button type="button" class="s">💾 Sauvegarder maintenant</button><button type="button" class="a">▶️ Reprendre l’automatique</button><button type="button" class="x" title="Masquer 30 min">✕</button>';
+            b.addEventListener('click', function (e) { var t = e.target.closest('button'); if (!t) return;
+                if (t.classList.contains('s')) { t.textContent = '⏳ Envoi…'; Promise.resolve(saveNow()).then(function () { setTimeout(bar, 1500); }); }
+                else if (t.classList.contains('a')) { try { window.CovoSync.setDevAuto(true); } catch (x) {} if (typeof showScanToast === 'function') showScanToast('▶️ Sauvegarde automatique réactivée pour cette session', 'success'); setTimeout(bar, 500); }
+                else { hideUntil = Date.now() + 30 * 60e3; bar(); } });
+            document.body.appendChild(b);
+        }
+        var t = '⏸️ Sauvegarde Drive en pause (Admin Développeur) — modifications non envoyées depuis ' + hm(since);
+        var sp = b.querySelector('.t'); if (sp.textContent !== t) sp.textContent = t;
+    }
+
+    /* ── 5. contrôle des sauvegardes (panneau d'administration › Données & sauvegarde) ── */
+    function esc(x) { return String(x == null ? '' : x).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); }
+    var NAMES = { app: 'COVO Pro', caisse: 'Caisse Pro', gestion: 'Gestion Pro', appro: 'Approvisionnement Pro', finances: 'Finances Pro', historique: 'Historique Pro', clotures: 'Clôtures Pro', fidelite: 'Fidélité Pro', admin: 'Admin Pro' };
+    function state() {
+        var CS = window.CovoSync || {}, d = rd(DK, {}) || {}, last = localStorage.getItem('gdrive_last_save'), pend = null, dev = false, auto = true;
+        try { pend = CS.pending && CS.pending(); dev = !!(CS.isDevUser && CS.isDevUser()); auto = !dev || !!(CS.devAutoOn && CS.devAutoOn()); } catch (e) {}
+        var con = localStorage.getItem('gdrive_connected') === '1', ageH = last ? (Date.now() - Date.parse(last)) / 36e5 : Infinity;
+        var lvl = !con ? 'ko' : (d.blockAt && (!last || d.blockAt > last)) ? 'ko' : (pend && !auto) ? 'warn' : (pend && (Date.now() - Date.parse(pend)) > 15 * 60e3) ? 'warn' : 'ok';
+        return { con: con, last: last, pend: pend, dev: dev, auto: auto, d: d, ageH: ageH, lvl: lvl };
+    }
+    function diagHTML() {
+        var S = state(), d = S.d, row = function (ic, k, v, c) { return '<div style="display:flex;gap:8px;padding:6px 0;border-bottom:1px dashed rgba(148,163,184,.3)"><span>' + ic + '</span><span style="flex:1;opacity:.8">' + k + '</span><b style="text-align:right' + (c ? ';color:' + c : '') + '">' + v + '</b></div>'; };
+        var h = '<div id="bkg-diag-in" style="font-size:.82rem">';
+        h += row('☁️', 'Google Drive', S.con ? 'connecté' : 'non connecté', S.con ? '#16a34a' : '#dc2626');
+        h += row('✅', 'Dernière sauvegarde réussie', S.last ? hm(S.last) + (d.okApp ? ' · ' + esc(NAMES[d.okApp] || d.okApp) : '') : 'aucune sur cet appareil', S.last && S.ageH < 24 ? '' : '#b45309');
+        h += row('⏳', 'Modifications non envoyées', S.pend ? 'oui, depuis ' + hm(S.pend) : 'non — tout est envoyé', S.pend ? '#b45309' : '#16a34a');
+        h += row('⚙️', 'Sauvegarde automatique', S.auto ? 'active' : '⏸️ en pause (Admin Développeur)', S.auto ? '#16a34a' : '#b45309');
+        h += row('🛡️', 'Dernier blocage anti-écrasement', d.blockAt ? hm(d.blockAt) + ' — ' + esc(d.blockWhy || '') : 'aucun', d.blockAt && (!S.last || d.blockAt > S.last) ? '#dc2626' : '');
+        h += row('🗂️', 'Historique protégé', 'dernière sauvegarde de chaque jour 90 j · de chaque mois 1 an · 30 plus récentes', '');
+        h += '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px"><button type="button" data-bkg="save" style="padding:9px 12px;border-radius:10px;border:none;background:#16a34a;color:#fff;font-weight:800;cursor:pointer">💾 Sauvegarder maintenant</button>'
+            + (typeof window._gdChipClick === 'function' ? '<button type="button" data-bkg="list" style="padding:9px 12px;border-radius:10px;border:1px solid rgba(148,163,184,.4);background:transparent;color:inherit;font-weight:800;cursor:pointer">📋 Voir toutes les sauvegardes</button>' : '')
+            + (!S.auto ? '<button type="button" data-bkg="auto" style="padding:9px 12px;border-radius:10px;border:none;background:#7c3aed;color:#fff;font-weight:800;cursor:pointer">▶️ Reprendre l’automatique</button>' : '') + '</div>';
+        if (S.lvl !== 'ok') h += '<p style="margin:10px 0 0;font-size:.76rem;opacity:.85">' + (!S.con ? 'Reconnectez Google Drive pour que les sauvegardes reprennent. Vos données restent sur cet appareil.' : d.blockAt && (!S.last || d.blockAt > S.last) ? 'La sauvegarde a été bloquée pour ne pas écraser une sauvegarde plus complète. Vérifiez vos données, puis cliquez sur « Voir toutes les sauvegardes ».' : 'Des modifications attendent d’être envoyées sur Drive.') + '</p>';
+        return h + '</div>';
+    }
+    function diagEl() {
+        var e = $('bkg-diag'); if (!e) { e = document.createElement('div'); e.id = 'bkg-diag';
+            e.addEventListener('click', function (ev) { var b = ev.target.closest('[data-bkg]'); if (!b) return; var a = b.getAttribute('data-bkg');
+                if (a === 'save') { b.textContent = '⏳ Envoi…'; Promise.resolve(saveNow()).then(function () { setTimeout(function () { e.innerHTML = diagHTML(); }, 1500); }); }
+                else if (a === 'list') { try { window._gdChipClick(); } catch (x) {} }
+                else if (a === 'auto') { try { window.CovoSync.setDevAuto(true); } catch (x) {} e.innerHTML = diagHTML(); } }); }
+        var h = diagHTML(); if (e._h !== h) { e.innerHTML = h; e._h = h; } return e;
+    }
+    // fenêtre « Sauvegarde bloquée » de COVO Pro : ajoute les lignes des nouvelles protections (clients, dettes…)
+    function alertRows() {
+        var m = $('gd-size-alert-modal'); if (!m || m._bg || !lastDrops.length) return; m._bg = true;
+        var box = Array.prototype.filter.call(m.querySelectorAll('div'), function (x) { return /Comparaison avec la derni/.test(x.textContent) && x.children.length >= 1 && x.children.length < 12; }).pop(); if (!box) return;
+        var have = box.textContent;
+        lastDrops.forEach(function (d) { if (have.indexOf(d.label) >= 0 || /Tickets|Produits|Approvisionnements/.test(d.label)) return;
+            var r = document.createElement('div'); r.style.cssText = 'display:flex;justify-content:space-between;align-items:center;padding:6px 0;border-bottom:1px solid #f0d5d3;font-size:0.82rem;';
+            r.innerHTML = '<span style="color:#7a2e22;">👥 ' + d.label + '</span><span><strong style="color:#27ae60;">' + d.from + '</strong> → <strong style="color:#e74c3c;">' + d.to + '</strong></span>'; box.appendChild(r); });
+    }
+    function tick() { hookGuard(); hookRotation(); hookPayload(); try { bar(); alertRows(); } catch (e) {} }
+    tick(); setInterval(tick, 3000); new MutationObserver(function () { try { alertRows(); } catch (e) {} }).observe(document.documentElement, { childList: true });
+    window.addEventListener('covo-autosave-change', function () { setTimeout(bar, 50); });
+    window.covoBackupGuard = { el: diagEl, state: state, protect: protect, diag: function () { return rd(DK, {}); } };
+})();
+</script>
+
+<script>
 /* ⏻ MAJ-97 — Bouton « Fermer » dans la bande du haut de chaque satellite, avec confirmation.
    Admin Développeur : la fermeture ne sauvegarde JAMAIS automatiquement (avertissement si des modifications ne sont pas envoyées).
    Autres utilisateurs : s'il reste un envoi Drive en attente, « Sauvegarder et fermer ». */
@@ -5468,13 +5619,13 @@ window._vp = { S: S, load: load, openDetail: openDetail, openTour: openTour };
 
 <script>
 /* 📦 Version de l'application (ajoutée automatiquement à chaque mise à jour de la suite COVO)
-   • petite mention « v102 » en bas à gauche ; un clic affiche les détails
+   • petite mention « v106 » en bas à gauche ; un clic affiche les détails
    • la version utilisée sur cet appareil est notée (covo_app_versions) pour le rapport de COVO Pro
    • COVO Pro : rapport « 📦 Versions de la suite » (version en ligne de chaque satellite, nouveautés, mises à jour à faire) */
 (function () {
     'use strict';
     if (window.COVO_VERSION) return;
-    var ME = { app: 'visites', name: 'Visites Pro', v: '102', date: '2026-12-05', maj: 'MAJ-105' };
+    var ME = { app: 'visites', name: 'Visites Pro', v: '106', date: '2026-12-06', maj: 'MAJ-107' };
     window.COVO_VERSION = ME;
     var MAN = {};            // copie du manifeste au moment de la mise à jour (sert hors ligne)
     var URL_MAN = '../versions.json';
