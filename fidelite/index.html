@@ -1067,7 +1067,7 @@ return tinf_uncompress;
 })();
 </script>
 <meta charset="UTF-8">
-<meta name="covo-version" content="v107 · 2026-12-06">
+<meta name="covo-version" content="v108 · 2026-12-07">
 <style id="covo-boot">body{visibility:hidden!important}html{background:#f4f6fb}html.covo-boot-dark{background:#0b1220}</style>
 <script>
 /* Ouverture sans « page compactée » : rien n'est affiché tant que la page n'a pas tous ses styles
@@ -9897,6 +9897,7 @@ window._cpGateRetry = function(){
     // Admin Développeur : activer / désactiver pour tous les postes
     function setMode(on) {
         if (!isDev()) { toast('🔒 Réservé à l’Admin Développeur', 'error'); return Promise.resolve(false); }
+        window._covoDevManualUntil = Date.now() + 120000;   // demande explicite de l'Admin Développeur
         if (!connected() || !mainFolder()) { toast('⚠️ Connectez d’abord Google Drive', 'error'); return Promise.resolve(false); }
         var s = st(), parent = mainFolder();
         var ensure = (on && !(s.rootId && s.folders && s.folders.ventes))
@@ -9946,7 +9947,9 @@ window._cpGateRetry = function(){
         var L = rd(JR, []); L.unshift(e); wr(JR, L.slice(0, 50));
         return upload('journal_' + stamp() + '_' + dev() + '.json', s.folders.modifications, e, props([cat], 1)).catch(function () {});
     }
+    function allowed() { try { return !(window.covoDevPaused && window.covoDevPaused()); } catch (e) { return true; } }   // MAJ-108 : Admin Développeur → seulement sur demande
     function send(cat) {
+        if (!allowed()) { dirty[cat] = 1; return; }
         var s = st(); if (!s.on || !connected() || !s.folders || !s.folders[cat] || busySend[cat]) return; busySend[cat] = true; dirty[cat] = 0;
         var job;
         if (cat === 'ventes') {
@@ -9980,6 +9983,7 @@ window._cpGateRetry = function(){
     }
     // sauvegarde complète horaire dans complet/ (filet de sécurité)
     function sendFull() {
+        if (!allowed()) return;
         var s = st(); if (!s.on || !connected() || !s.folders || !s.folders.complet) return;
         var last = +localStorage.getItem('covo_secours_full_at') || 0; if (Date.now() - last < 3600e3) return;
         var pl = null; try { pl = typeof window._buildBackupPayload === 'function' ? window._buildBackupPayload() : (typeof window._cpBuildFullBackupPayload === 'function' ? window._cpBuildFullBackupPayload() : null); } catch (e) {}
@@ -10111,16 +10115,62 @@ window._cpGateRetry = function(){
                 if (a === 'tg') { var on = !st().on; if (on && !confirm('Activer le mode Sauvegarde de secours pour TOUS les postes ?\n\nChaque poste basculera dans la minute sur le dossier « COVO — Secours ».')) return; b.disabled = true; setMode(on).then(function () { b.disabled = false; e.innerHTML = cardHTML(); }); }
                 else if (a === 'chk') { checkControl().then(scan).then(function () { e.innerHTML = cardHTML(); toast('🔁 Vérification faite', 'info'); }); }
                 else if (a === 'rv') restoreSales();
-                else if (a === 'full') { try { localStorage.removeItem('covo_secours_full_at'); } catch (x) {} sendFull(); toast('💾 Sauvegarde complète envoyée dans « complet/ »', 'success'); } }); }
+                else if (a === 'full') { window._covoDevManualUntil = Date.now() + 120000; try { localStorage.removeItem('covo_secours_full_at'); } catch (x) {} sendFull(); catchUp(); toast('💾 Sauvegarde complète envoyée dans « complet/ »', 'success'); } }); }
         var h = cardHTML(); if (e._h !== h) { e.innerHTML = h; e._h = h; } return e;
     }
 
     /* ── boucle : contrôle 60 s, réception 60 s, bannière 1,5 s ── */
-    function loop() { if (!connected()) return; checkControl().then(function () { if (st().on) { scan(); sendFull(); } }); }
+    function catchUp() { if (!allowed() || !st().on) return; ['ventes', 'catalogue', 'parametres'].forEach(function (c) { if (!busySend[c]) send(c); }); }
+    function loop() { if (!connected()) return; checkControl().then(function () { if (st().on) { scan(); sendFull(); catchUp(); } }); }
     setTimeout(loop, 6000); setInterval(loop, 60000);
     setInterval(paint, 1500);
     document.addEventListener('visibilitychange', function () { if (!document.hidden && Date.now() - lastCheck > 20000) loop(); });
-    window.covoSecours = { state: st, setMode: setMode, check: loop, scan: scan, apply: applyAll, pending: function () { return pending; }, el: cardEl, send: send, baseline: baseline };
+    window.covoSecours = { flush: function () { catchUp(); try { localStorage.removeItem('covo_secours_full_at'); } catch (e) {} sendFull(); }, state: st, setMode: setMode, check: loop, scan: scan, apply: applyAll, pending: function () { return pending; }, el: cardEl, send: send, baseline: baseline };
+})();
+</script>
+
+<script>
+/* ⏸️ MAJ-108 — Admin Développeur : AUCUNE écriture automatique sur Google Drive, sauf demande explicite.
+   En session Admin Développeur (sauvegarde automatique en pause), sont suspendus : tickets HTML de chaque vente,
+   nettoyage automatique des anciennes sauvegardes, fusion automatique des dossiers, envois du mode secours.
+   Tout est gardé en attente sur l'appareil et part quand l'Admin Développeur le demande
+   (« 💾 Sauvegarder maintenant », « Reprendre l'automatique ») ou à la connexion d'un autre utilisateur. */
+(function () {
+    'use strict';
+    if (window._covoDevNoSave) return; window._covoDevNoSave = true;
+    var QK = 'covo_dev_ticket_queue';
+    function paused() {
+        if (Date.now() < (window._covoDevManualUntil || 0)) return false;
+        try { var CS = window.CovoSync; return !!(CS && CS.isDevUser && CS.isDevUser() && !(CS.devAutoOn && CS.devAutoOn())); } catch (e) { return false; }
+    }
+    window.covoDevPaused = paused;
+    function rd() { try { var v = JSON.parse(localStorage.getItem(QK) || '[]'); return Array.isArray(v) ? v : []; } catch (e) { return []; } }
+    function wr(v) { try { localStorage.setItem(QK, JSON.stringify(v.slice(-300))); } catch (e) {} }
+    var origTicket = null, flushing = false;
+    function flush() {
+        if (flushing) return; var Q = rd(); if (!Q.length || !origTicket) return; flushing = true; wr([]);
+        Q.reduce(function (pr, t) { return pr.then(function () { return Promise.resolve(origTicket(t.sale, t.html)).catch(function () {}); }); }, Promise.resolve()).then(function () { flushing = false; });
+        try { if (window.covoSecours && window.covoSecours.flush) window.covoSecours.flush(); } catch (e) {}
+    }
+    window.covoDevFlush = flush;
+    // demande explicite : fenêtre de 2 min pendant laquelle les envois sont autorisés, puis vidage de la file
+    function manual() { window._covoDevManualUntil = Date.now() + 120000; setTimeout(flush, 300); }
+    function wrap(name, fn) { var o = window[name]; if (typeof o !== 'function' || o._dns) return; var w = fn(o); w._dns = true; for (var k in o) { try { if (!(k in w)) w[k] = o[k]; } catch (e) {} } window[name] = w; }
+    function install() {
+        // tickets HTML (COVO Pro) : mis en file d'attente au lieu d'être envoyés
+        wrap('_gdUploadTicket', function (o) { origTicket = o; return function (sale, html) { if (!paused()) return o.apply(this, arguments); var Q = rd(); Q.push({ sale: sale, html: html, at: Date.now() }); wr(Q); return Promise.resolve('paused'); }; });
+        // nettoyage automatique : seulement sur demande (force) en session Admin Développeur
+        wrap('_gdDailyClean', function (o) { return function (force) { if (!force && paused()) return Promise.resolve(); if (force) manual(); return o.apply(this, arguments); }; });
+        wrap('_gdDedupeBackupFolders', function (o) { return function (silent) { if (silent !== false && paused()) return Promise.resolve(0); return o.apply(this, arguments); }; });
+        // demandes explicites de sauvegarde
+        wrap('gdriveSaveNow', function (o) { return function () { manual(); return o.apply(this, arguments); }; });
+        wrap('cpMasterManualSave', function (o) { return function () { manual(); return o.apply(this, arguments); }; });
+        wrap('cpDriveBackupNow', function (o) { return function (silent) { if (!silent) manual(); return o.apply(this, arguments); }; });
+    }
+    install(); setInterval(install, 2000);
+    // automatique réactivé, ou autre utilisateur connecté → la file part
+    window.addEventListener('covo-autosave-change', function () { setTimeout(function () { if (!paused()) flush(); }, 1500); });
+    setInterval(function () { if (!paused() && rd().length) flush(); }, 60000);
 })();
 </script>
 
@@ -10241,13 +10291,13 @@ window._cpGateRetry = function(){
 
 <script>
 /* 📦 Version de l'application (ajoutée automatiquement à chaque mise à jour de la suite COVO)
-   • petite mention « v107 » en bas à gauche ; un clic affiche les détails
+   • petite mention « v108 » en bas à gauche ; un clic affiche les détails
    • la version utilisée sur cet appareil est notée (covo_app_versions) pour le rapport de COVO Pro
    • COVO Pro : rapport « 📦 Versions de la suite » (version en ligne de chaque satellite, nouveautés, mises à jour à faire) */
 (function () {
     'use strict';
     if (window.COVO_VERSION) return;
-    var ME = { app: 'fidelite', name: 'Fidélité Pro', v: '107', date: '2026-12-06', maj: 'MAJ-107' };
+    var ME = { app: 'fidelite', name: 'Fidélité Pro', v: '108', date: '2026-12-07', maj: 'MAJ-108' };
     window.COVO_VERSION = ME;
     var MAN = {};            // copie du manifeste au moment de la mise à jour (sert hors ligne)
     var URL_MAN = '../versions.json';
