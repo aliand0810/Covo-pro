@@ -528,7 +528,7 @@
 
 
 <meta charset="utf-8">
-<meta name="covo-version" content="v111 · 2026-12-08">
+<meta name="covo-version" content="v112 · 2026-12-08">
 <style id="covo-boot">body{visibility:hidden!important}html{background:#f4f6fb}html.covo-boot-dark{background:#0b1220}</style>
 <script>
 /* Ouverture sans « page compactée » : rien n'est affiché tant que la page n'a pas tous ses styles
@@ -3460,69 +3460,80 @@ var qrcode=function(){function i(t,r){function a(t,r){g=function(t){for(var r=ne
     var CSS = '#bkg-bar{position:fixed;left:50%;top:10px;transform:translateX(-50%);z-index:2147480000;display:flex;align-items:center;gap:10px;flex-wrap:wrap;justify-content:center;max-width:calc(100vw - 24px);padding:9px 12px 9px 14px;border-radius:14px;background:#7c2d12;color:#fff;font:700 .8rem/1.3 system-ui,"Segoe UI",sans-serif;box-shadow:0 14px 40px rgba(0,0,0,.4)}'
         + '#bkg-bar button{border:none;border-radius:9px;padding:7px 11px;font:800 .76rem system-ui,"Segoe UI",sans-serif;cursor:pointer}#bkg-bar .s{background:#fff;color:#7c2d12}#bkg-bar .a{background:rgba(255,255,255,.18);color:#fff}#bkg-bar .x{background:transparent;color:#fed7aa;padding:4px 6px}#bkg-bar .i{background:transparent;color:#fed7aa;border:1px solid rgba(254,215,170,.45)}'
         + '#bkg-mini{position:fixed;left:0;right:0;z-index:9590;display:flex;align-items:center;gap:8px;justify-content:center;flex-wrap:wrap;min-height:26px;padding:3px 10px;background:linear-gradient(90deg,#7c2d12,#9a3412);color:#ffedd5;font:700 .72rem/1.2 system-ui,"Segoe UI",sans-serif;box-shadow:0 4px 12px rgba(0,0,0,.18)}'
-        + '#bkg-mini button{border:none;border-radius:999px;padding:3px 9px;font:800 .68rem system-ui,"Segoe UI",sans-serif;cursor:pointer;background:rgba(255,255,255,.16);color:#fff}#bkg-mini button.s{background:#fff;color:#7c2d12}#bkg-mini .d{opacity:.8;font-weight:600}#bkg-mini.inflow{position:sticky;left:auto;right:auto;margin:4px 12px 0;border-radius:10px}';
+        + '#bkg-mini button{border:none;border-radius:999px;padding:3px 9px;font:800 .68rem system-ui,"Segoe UI",sans-serif;cursor:pointer;background:rgba(255,255,255,.16);color:#fff}#bkg-mini button.s{background:#fff;color:#7c2d12}#bkg-mini .d{opacity:.8;font-weight:600}'
+        + '#bkg-chip{display:inline-flex;align-items:center;gap:6px;margin-left:6px;padding:2px 4px 2px 10px;border-radius:999px;background:linear-gradient(90deg,#9a3412,#c2410c);color:#ffedd5;font:700 .7rem/1.2 system-ui,"Segoe UI",sans-serif;white-space:nowrap;box-shadow:0 0 0 1px rgba(251,146,60,.5);animation:bkgIn .3s ease-out}'
+        + '#bkg-chip .d{opacity:.85;font-weight:600}#bkg-chip button{border:none;border-radius:999px;padding:2px 8px;font:800 .66rem system-ui,"Segoe UI",sans-serif;cursor:pointer;background:rgba(255,255,255,.18);color:#fff}#bkg-chip button.s{background:#fff;color:#9a3412}#bkg-chip button.x{background:transparent;color:#fed7aa;padding:2px 5px}'
+        + '@keyframes bkgIn{from{opacity:0;transform:translateY(-3px)}to{opacity:1;transform:none}}@media(max-width:700px){#bkg-chip .t{display:none}}';
     var hideUntil = 0;
     function saveNow() {
         try { if (typeof window.gdriveSaveNow === 'function') return window.gdriveSaveNow(); } catch (e) {}
         try { if (typeof window.cpDriveBackupNow === 'function') return window.cpDriveBackupNow(false, 'manuel'); } catch (e) {}
         try { if (typeof window.cpMasterManualSave === 'function') return window.cpMasterManualSave(); } catch (e) {}
     }
-    // MAJ-112 : « Ignorer » range l'information dans une fine bande sous la barre du haut (pour toute la session)
-    function isMin() { try { return sessionStorage.getItem('covo_bkg_min') === '1'; } catch (e) { return false; } }
-    function setMin(v) { try { if (v) sessionStorage.setItem('covo_bkg_min', '1'); else sessionStorage.removeItem('covo_bkg_min'); } catch (e) {} }
+    // MAJ-113 : l'information n'apparaît que si l'Admin Développeur a lui-même modifié des données (pas les écritures
+    // automatiques du logiciel), et se place dans la barre d'état du haut (Drive / synchronisation) ; satellites : sous leur barre.
+    var UD = 'covo_dev_userdirty', lastG = 0;
+    ['pointerdown', 'keydown', 'input', 'change'].forEach(function (ev) { window.addEventListener(ev, function (e) { if (e.isTrusted !== false && !(e.target && e.target.closest && e.target.closest('#bkg-chip,#bkg-mini'))) lastG = Date.now(); }, true); });
+    function isDevPaused() { var CS = window.CovoSync; try { return !!(CS && CS.isDevUser && CS.isDevUser() && !CS.devAutoOn()); } catch (e) { return false; } }
+    (function () {
+        var cur = Storage.prototype.setItem;
+        Storage.prototype.setItem = function (k, v) {
+            var r = cur.apply(this, arguments);
+            try {
+                if (this === localStorage && Date.now() - lastG < 6000) {
+                    var CS = window.CovoSync, DK = (CS && CS.DATA_KEYS) || [];
+                    if (DK.indexOf(k) >= 0 && isDevPaused() && !sessionStorage.getItem(UD)) { sessionStorage.setItem(UD, new Date().toISOString()); setTimeout(bar, 300); }
+                }
+            } catch (e) {}
+            return r;
+        };
+    })();
+    function userDirty() {
+        var v = null; try { v = sessionStorage.getItem(UD); } catch (e) {}
+        var CS = window.CovoSync, pend = null; try { pend = CS && CS.pending && CS.pending(); } catch (e) {}
+        if (v && !pend) { try { sessionStorage.removeItem(UD); } catch (e) {} return null; }   // tout est envoyé
+        return v;
+    }
     function headBottom() {
         var h = $('main-header') || $('cp-topbar') || document.querySelector('header#top') || document.querySelector('body > header'), y = 0;
         if (h) { var r = h.getBoundingClientRect(); if (r.height && r.bottom > 0) y = Math.round(r.bottom); }
         return y;
     }
-    // COVO Pro : juste sous la barre du haut (état Drive / connexion), dans le flux de la page (ne cache rien) ; satellites : sous leur barre
-    function place(m) {
-        var g = $('gdrive-status-bar');
-        if (g && g.offsetParent) {
-            if (m.previousElementSibling !== g) g.insertAdjacentElement('afterend', m);
-            m.classList.add('inflow');
-            var t = (parseFloat(getComputedStyle(g).top) || 0) + g.offsetHeight + 'px'; if (m.style.top !== t) m.style.top = t;
-            return;
-        }
-        if (m.parentNode !== document.body) document.body.appendChild(m);
-        m.classList.remove('inflow'); var top = headBottom() + 'px'; if (m.style.top !== top) m.style.top = top;
+    function act(t) {
+        if (t.classList.contains('s')) { t.textContent = '⏳'; Promise.resolve(saveNow()).then(function () { setTimeout(bar, 1500); }); }
+        else if (t.classList.contains('a')) { try { window.CovoSync.setDevAuto(true); } catch (x) {} if (typeof showScanToast === 'function') showScanToast('▶️ Sauvegarde automatique réactivée pour cette session', 'success'); setTimeout(bar, 500); }
+        else if (t.classList.contains('x')) { hideUntil = Date.now() + 30 * 60e3; bar(); }
     }
-    function mini(since) {
+    function chip(since) {   // COVO Pro : pastille dans la barre d'état du haut
+        var g = $('gdrive-status-bar'), host = g && (g.querySelector('.gd-info') || g), c = $('bkg-chip');
+        if (!c) {
+            c = document.createElement('span'); c.id = 'bkg-chip'; c.setAttribute('role', 'status');
+            c.innerHTML = '<span class="t">⏸️ Modifications non sauvegardées</span><span class="d"></span><button type="button" class="s" title="Envoyer maintenant sur Google Drive">💾 Sauvegarder</button><button type="button" class="a" title="Réactiver la sauvegarde automatique pour cette session">▶️ Auto</button><button type="button" class="x" title="Masquer 30 min">✕</button>';
+            c.addEventListener('click', function (e) { var t = e.target.closest('button'); if (t) act(t); });
+        }
+        if (c.parentNode !== host) host.appendChild(c);
+        var d = 'depuis ' + hm(since), sp = c.querySelector('.d'); if (sp.textContent !== d) sp.textContent = d;
+    }
+    function mini(since) {   // satellites : fine bande sous leur barre du haut
         var m = $('bkg-mini');
         if (!m) {
             m = document.createElement('div'); m.id = 'bkg-mini'; m.setAttribute('role', 'status');
-            m.innerHTML = '<span>⏸️ Sauvegarde Drive en pause</span><span class="d"></span><button type="button" class="s">💾 Sauvegarder</button><button type="button" class="a">▶️ Reprendre</button><button type="button" class="o" title="Réafficher le bandeau">⤢</button>';
-            m.addEventListener('click', function (e) { var t = e.target.closest('button'); if (!t) return;
-                if (t.classList.contains('s')) { t.textContent = '⏳'; Promise.resolve(saveNow()).then(function () { setTimeout(bar, 1500); }); }
-                else if (t.classList.contains('a')) { try { window.CovoSync.setDevAuto(true); } catch (x) {} if (typeof showScanToast === 'function') showScanToast('▶️ Sauvegarde automatique réactivée pour cette session', 'success'); setTimeout(bar, 500); }
-                else { setMin(false); bar(); } });
+            m.innerHTML = '<span>⏸️ Modifications non sauvegardées</span><span class="d"></span><button type="button" class="s">💾 Sauvegarder</button><button type="button" class="a">▶️ Auto</button><button type="button" class="x" title="Masquer 30 min">✕</button>';
+            m.addEventListener('click', function (e) { var t = e.target.closest('button'); if (t) act(t); });
             document.body.appendChild(m);
         }
-        var d = '— non envoyé depuis ' + hm(since), sp = m.querySelector('.d'); if (sp.textContent !== d) sp.textContent = d;
-        place(m);
+        var d = '— depuis ' + hm(since), sp = m.querySelector('.d'); if (sp.textContent !== d) sp.textContent = d;
+        var top = headBottom() + 'px'; if (m.style.top !== top) m.style.top = top;
     }
-    setInterval(function () { var m = $('bkg-mini'); if (m) place(m); }, 400);
+    setInterval(function () { var m = $('bkg-mini'); if (m) { var t = headBottom() + 'px'; if (m.style.top !== t) m.style.top = t; } }, 400);
     function bar() {
-        var CS = window.CovoSync, show = false, since = null;
-        try { show = !!(CS && CS.isDevUser && CS.isDevUser() && !CS.devAutoOn() && CS.pending()); since = CS && CS.pending && CS.pending(); } catch (e) {}
-        if (Date.now() < hideUntil) show = false;
-        var b = $('bkg-bar'), mm = $('bkg-mini');
-        if (!show) { if (b) b.remove(); if (mm) mm.remove(); return; }
+        var since = isDevPaused() ? userDirty() : null, show = !!since && Date.now() >= hideUntil;
+        var old = $('bkg-bar'); if (old) old.remove();
+        var c = $('bkg-chip'), m = $('bkg-mini');
+        if (!show) { if (c) c.remove(); if (m) m.remove(); return; }
         if (!$('bkg-css')) { var s = document.createElement('style'); s.id = 'bkg-css'; s.textContent = CSS; document.head.appendChild(s); }
-        if (isMin()) { if (b) b.remove(); mini(since); return; }
-        if (mm) mm.remove();
-        if (!b) {
-            b = document.createElement('div'); b.id = 'bkg-bar'; b.setAttribute('role', 'status');
-            b.innerHTML = '<span class="t"></span><button type="button" class="s">💾 Sauvegarder maintenant</button><button type="button" class="a">▶️ Reprendre l’automatique</button><button type="button" class="i" title="Ranger l’information dans une fine bande sous la barre du haut">🙈 Ignorer</button><button type="button" class="x" title="Masquer 30 min">✕</button>';
-            b.addEventListener('click', function (e) { var t = e.target.closest('button'); if (!t) return;
-                if (t.classList.contains('s')) { t.textContent = '⏳ Envoi…'; Promise.resolve(saveNow()).then(function () { setTimeout(bar, 1500); }); }
-                else if (t.classList.contains('a')) { try { window.CovoSync.setDevAuto(true); } catch (x) {} if (typeof showScanToast === 'function') showScanToast('▶️ Sauvegarde automatique réactivée pour cette session', 'success'); setTimeout(bar, 500); }
-                else if (t.classList.contains('i')) { setMin(true); bar(); }
-                else { hideUntil = Date.now() + 30 * 60e3; bar(); } });
-            document.body.appendChild(b);
-        }
-        var t = '⏸️ Sauvegarde Drive en pause (Admin Développeur) — modifications non envoyées depuis ' + hm(since);
-        var sp = b.querySelector('.t'); if (sp.textContent !== t) sp.textContent = t;
+        var g = $('gdrive-status-bar');
+        if (g && g.offsetParent) { if (m) m.remove(); chip(since); } else { if (c) c.remove(); mini(since); }
     }
 
     /* ── 5. contrôle des sauvegardes (panneau d'administration › Données & sauvegarde) ── */
@@ -3676,13 +3687,13 @@ var qrcode=function(){function i(t,r){function a(t,r){g=function(t){for(var r=ne
 
 <script>
 /* 📦 Version de l'application (ajoutée automatiquement à chaque mise à jour de la suite COVO)
-   • petite mention « v111 » en bas à gauche ; un clic affiche les détails
+   • petite mention « v112 » en bas à gauche ; un clic affiche les détails
    • la version utilisée sur cet appareil est notée (covo_app_versions) pour le rapport de COVO Pro
    • COVO Pro : rapport « 📦 Versions de la suite » (version en ligne de chaque satellite, nouveautés, mises à jour à faire) */
 (function () {
     'use strict';
     if (window.COVO_VERSION) return;
-    var ME = { app: 'reception', name: 'Réception Pro', v: '111', date: '2026-12-08', maj: 'MAJ-112' };
+    var ME = { app: 'reception', name: 'Réception Pro', v: '112', date: '2026-12-08', maj: 'MAJ-113' };
     window.COVO_VERSION = ME;
     var MAN = {};            // copie du manifeste au moment de la mise à jour (sert hors ligne)
     var URL_MAN = '../versions.json';
