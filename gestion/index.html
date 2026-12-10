@@ -1067,7 +1067,7 @@ return tinf_uncompress;
 })();
 </script>
 <meta charset="UTF-8">
-<meta name="covo-version" content="v112 · 2026-12-08">
+<meta name="covo-version" content="v114 · 2026-12-10">
 <style id="covo-boot">body{visibility:hidden!important}html{background:#f4f6fb}html.covo-boot-dark{background:#0b1220}</style>
 <script>
 /* Ouverture sans « page compactée » : rien n'est affiché tant que la page n'a pas tous ses styles
@@ -21756,6 +21756,129 @@ var QRCode;!function(){function a(a){this.mode=c.MODE_8BIT_BYTE,this.data=a,this
 </script>
 
 <script>
+/* 🚫 MAJ-114 — Stock jamais négatif (COVO Pro + satellites)
+   1. Filet de sécurité sur les données : toute écriture du catalogue où un stock passerait sous 0
+      (vente, retour, import, synchronisation, restauration…) est ramenée à 0, avec une ligne dans
+      l'historique du stock de l'article (« 🚫 Stock négatif interdit »). Les stocks non numériques sont réparés.
+   2. Encaissement bloqué si le panier demande plus que le stock (quantité tapée à la main, stock changé
+      entre-temps par un autre poste…) : fenêtre qui liste les articles et propose « Ajuster au stock ».
+   3. Champs de stock des fiches : pas de valeur négative. */
+(function () {
+    'use strict';
+    if (window._covoStockGuard) return; window._covoStockGuard = true;
+    var PK = 'covo_products', APP = ((location.pathname.match(/\/([a-z]+)\/(?:index\.html)?$/i) || [])[1] || '').toLowerCase();
+    function who() { try { if (typeof currentUser !== 'undefined' && currentUser && currentUser.username) return currentUser.username; } catch (e) {} try { var u = JSON.parse(localStorage.getItem('covo_current_user') || 'null'); return (u && (u.username || u.name)) || 'system'; } catch (e) { return 'system'; } }
+    function mem() { try { if (typeof products !== 'undefined' && Array.isArray(products)) return products; } catch (e) {} return null; }
+    function num(v) { return typeof v === 'number' ? v : parseFloat(v); }
+    function fmtQ(p, v) { return p.unitType === 'kg' ? (+v).toFixed(3).replace('.', ',') + ' kg' : String(Math.round(v * 1000) / 1000).replace('.', ','); }
+    var fixed = [];
+    // répare une liste de produits ; renvoie le nombre de corrections
+    function repair(L, live) {
+        var n = 0, M = mem();
+        (L || []).forEach(function (p) {
+            if (!p || typeof p !== 'object' || p.stock === undefined) return;
+            var s = num(p.stock), bad = !isFinite(s);
+            if (!bad && s >= 0) { if (typeof p.stock === 'string') { p.stock = s; n++; } return; }
+            var before = bad ? null : s;
+            p.stock = 0; n++;
+            if (!Array.isArray(p.stockHistory)) p.stockHistory = [];
+            var last = p.stockHistory[p.stockHistory.length - 1];
+            if (!(last && last.type === 'ajustement' && last.after === 0 && last.meta && last.meta.neg && Date.now() - Date.parse(last.date) < 3000)) {
+                p.stockHistory.push({ date: new Date().toISOString(), type: 'ajustement', before: before, after: 0, delta: before == null ? 0 : +(-before).toFixed(3), reason: bad ? '🚫 Stock illisible — remis à 0' : '🚫 Stock négatif interdit — remis à 0 (écart de ' + fmtQ(p, -before) + ')', user: who(), meta: { neg: true, app: APP } });
+                if (p.stockHistory.length > 500) p.stockHistory = p.stockHistory.slice(-500);
+            }
+            fixed.push({ name: p.name, before: before, at: Date.now() });
+            // même correction dans la liste en mémoire de la page (sinon la prochaine sauvegarde réécrirait -1)
+            if (!live && M) { var q = M.filter(function (x) { return x && String(x.id) === String(p.id); })[0]; if (q && q !== p) { q.stock = 0; q.stockHistory = p.stockHistory; } }
+        });
+        return n;
+    }
+    var NEG = /"stock"\s*:\s*(-|"|null|NaN)/;
+    var cur = Storage.prototype.setItem;
+    Storage.prototype.setItem = function (k, v) {
+        if (this === localStorage && k === PK && typeof v === 'string' && NEG.test(v)) {
+            try { var L = JSON.parse(v); if (Array.isArray(L) && repair(L)) { v = JSON.stringify(L); notify(); return cur.call(this, k, v); } } catch (e) {}
+        }
+        return cur.apply(this, arguments);
+    };
+    var nT = 0;
+    function notify() {
+        clearTimeout(nT); nT = setTimeout(function () {
+            var L = fixed.splice(0); if (!L.length) return;
+            try { if (typeof renderProducts === 'function') renderProducts(); } catch (e) {}
+            try { if (typeof cxRenderProducts === 'function') cxRenderProducts(); } catch (e) {}
+            var names = L.map(function (x) { return x.name; }).filter(function (v, i, a) { return v && a.indexOf(v) === i; });
+            console.warn('[stock] stock négatif bloqué → 0 :', names.join(', '));
+        }, 400);
+    }
+    // données déjà enregistrées avec un stock négatif : réparées au démarrage
+    setTimeout(function () {
+        try { var raw = localStorage.getItem(PK); if (raw && NEG.test(raw)) { var L = JSON.parse(raw); var M = mem(); if (repair(L)) { localStorage.setItem(PK, JSON.stringify(L)); if (M) repair(M, true); } } } catch (e) {}
+    }, 4000);
+
+    /* ── 2. Encaissement : jamais plus que le stock ── */
+    function C() { try { return cart || []; } catch (e) { return []; } }
+    function P() { return mem() || []; }
+    function free(p) { return !!(p && p.freeStock) || !!(window.covoNoStockCheck && window.covoNoStockCheck()); }
+    function over() {
+        var need = {}, out = [];
+        C().forEach(function (l) { if (!l || l._resv || l._isGift || l._gift) return; var k = String(l.id); need[k] = (need[k] || 0) + (+l.quantity || 0); });
+        Object.keys(need).forEach(function (id) {
+            var p = P().filter(function (x) { return String(x.id) === id; })[0]; if (!p || free(p)) return;
+            var st = Math.max(0, num(p.stock) || 0); if (need[id] > st + 1e-9) out.push({ p: p, need: need[id], st: st });
+        });
+        return out;
+    }
+    function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
+    function adjust(list) {
+        var c = C();
+        list.forEach(function (o) {
+            var left = o.st;
+            c.forEach(function (l) { if (String(l.id) !== String(o.p.id) || l._resv) return; var q = +l.quantity || 0, k = Math.min(q, left); left -= k; l.quantity = o.p.unitType === 'kg' ? +k.toFixed(3) : Math.floor(k); });
+        });
+        for (var i = c.length - 1; i >= 0; i--) if (!(+c[i].quantity > 0) && !c[i]._resv) c.splice(i, 1);
+        try { if (typeof cxRenderCart === 'function') { cxRenderCart(); if (typeof cxUpdateCartBadge === 'function') cxUpdateCartBadge(); } else if (typeof updateCartUI === 'function') updateCartUI(); } catch (e) {}
+        try { if (typeof saveCart === 'function') saveCart(); } catch (e) {}
+    }
+    function block(list) {
+        if (document.getElementById('sgd-ov')) return;
+        if (!document.getElementById('sgd-css')) { var s = document.createElement('style'); s.id = 'sgd-css'; s.textContent = '#sgd-ov{position:fixed;inset:0;z-index:2147483200;background:rgba(15,23,42,.6);backdrop-filter:blur(4px);display:flex;align-items:center;justify-content:center;padding:16px}#sgd-ov .bx{width:min(480px,100%);background:var(--bg-card,#fff);color:var(--text-main,#0f172a);border-radius:22px;overflow:hidden;box-shadow:0 30px 80px rgba(0,0,0,.45)}#sgd-ov .hd{background:linear-gradient(135deg,#dc2626,#991b1b);color:#fff;padding:18px 20px;font:900 1.12rem system-ui,"Segoe UI",sans-serif}#sgd-ov .hd small{display:block;font-weight:600;font-size:.8rem;opacity:.9;margin-top:4px}#sgd-ov .bd{padding:14px 20px}#sgd-ov .r{display:flex;justify-content:space-between;gap:10px;padding:8px 0;border-bottom:1px dashed rgba(100,116,139,.3);font-size:.9rem}#sgd-ov .r b{color:#b91c1c;white-space:nowrap}#sgd-ov .bt{display:flex;gap:10px;padding:4px 20px 18px}#sgd-ov button{flex:1;border:none;border-radius:13px;padding:13px;font:900 .95rem system-ui,"Segoe UI",sans-serif;cursor:pointer}#sgd-ov .go{background:linear-gradient(135deg,#10b981,#047857);color:#fff}#sgd-ov .no{background:rgba(100,116,139,.15);color:inherit}'; document.head.appendChild(s); }
+        var o = document.createElement('div'); o.id = 'sgd-ov';
+        o.innerHTML = '<div class="bx" role="alertdialog" aria-modal="true"><div class="hd">🚫 Stock insuffisant<small>Le stock ne peut pas passer sous 0 : la vente n’est pas encaissée.</small></div><div class="bd">'
+            + list.map(function (x) { return '<div class="r"><span>' + esc(x.p.name) + '</span><b>demandé ' + fmtQ(x.p, x.need) + ' · en stock ' + fmtQ(x.p, x.st) + '</b></div>'; }).join('')
+            + '</div><div class="bt"><button type="button" class="no">Retour au panier</button><button type="button" class="go">Ajuster au stock</button></div></div>';
+        document.body.appendChild(o);
+        o.querySelector('.no').onclick = function () { o.remove(); };
+        o.querySelector('.go').onclick = function () { o.remove(); adjust(list); if (typeof showScanToast === 'function') showScanToast('✅ Panier ajusté au stock disponible — vérifiez puis encaissez', 'success'); };
+        o.querySelector('.go').focus();
+        try { if (window.covoLed && window.covoLed.refused) window.covoLed.refused('STOCK'); } catch (e) {}
+    }
+    window.covoStockGuard = { over: over, check: function () { var l = over(); if (l.length) { block(l); return false; } return true; }, repair: repair };
+    // COVO Pro : validateSale (bouton, F3, paiement par points, SumUp…)
+    function wrapApp() {
+        var o = window.validateSale; if (typeof o !== 'function' || o._sgd) return;
+        var w = function () { var l = over(); if (l.length) { block(l); return; } return o.apply(this, arguments); };
+        for (var k in o) { try { w[k] = o[k]; } catch (e) {} } w._sgd = true; window.validateSale = w;
+    }
+    if (APP === 'app') { wrapApp(); setInterval(wrapApp, 2000); }
+    // Caisse Pro : clic sur « Valider » / « Encaisser » (avant la fenêtre de paiement et avant le terminal de carte)
+    if (APP === 'caisse') document.addEventListener('click', function (e) {
+        var b = e.target && e.target.closest && e.target.closest('#cx-validate-btn,#cvm .go'); if (!b) return;
+        var l = over(); if (!l.length) return;
+        e.preventDefault(); e.stopImmediatePropagation(); var m = document.getElementById('cvm'); if (m && b.closest('#cvm')) { try { var cl = m.querySelector('.back,.ret,[data-a="back"]'); if (cl) cl.click(); } catch (x) {} }
+        block(l);
+    }, true);
+
+    /* ── 3. champs de stock : pas de valeur négative ── */
+    document.addEventListener('input', function (e) {
+        var t = e.target; if (!t || t.tagName !== 'INPUT' || !/(^|-)stock(-|$)|stock$/i.test(t.id || t.name || '')) return;
+        if (t.type === 'number' && !t.hasAttribute('min')) t.setAttribute('min', '0');
+        if (num(t.value) < 0) { t.value = '0'; t.style.outline = '2px solid #dc2626'; setTimeout(function () { t.style.outline = ''; }, 900); if (typeof showScanToast === 'function') showScanToast('🚫 Le stock ne peut pas être négatif', 'warning'); }
+    }, true);
+})();
+</script>
+
+<script>
 /* ⏻ MAJ-97 — Bouton « Fermer » dans la bande du haut de chaque satellite, avec confirmation.
    Admin Développeur : la fermeture ne sauvegarde JAMAIS automatiquement (avertissement si des modifications ne sont pas envoyées).
    Autres utilisateurs : s'il reste un envoi Drive en attente, « Sauvegarder et fermer ». */
@@ -21872,13 +21995,13 @@ var QRCode;!function(){function a(a){this.mode=c.MODE_8BIT_BYTE,this.data=a,this
 
 <script>
 /* 📦 Version de l'application (ajoutée automatiquement à chaque mise à jour de la suite COVO)
-   • petite mention « v112 » en bas à gauche ; un clic affiche les détails
+   • petite mention « v114 » en bas à gauche ; un clic affiche les détails
    • la version utilisée sur cet appareil est notée (covo_app_versions) pour le rapport de COVO Pro
    • COVO Pro : rapport « 📦 Versions de la suite » (version en ligne de chaque satellite, nouveautés, mises à jour à faire) */
 (function () {
     'use strict';
     if (window.COVO_VERSION) return;
-    var ME = { app: 'gestion', name: 'Gestion Pro', v: '112', date: '2026-12-08', maj: 'MAJ-113' };
+    var ME = { app: 'gestion', name: 'Gestion Pro', v: '114', date: '2026-12-10', maj: 'MAJ-114' };
     window.COVO_VERSION = ME;
     var MAN = {};            // copie du manifeste au moment de la mise à jour (sert hors ligne)
     var URL_MAN = '../versions.json';
